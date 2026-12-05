@@ -43,6 +43,7 @@ export GeometryRefinementIndicator
 export PLICSolidGeometry, plic_solid_geometry
 export PhaseFaceScalar, MomentumAdvectionWorkspace, InterfaceRefinementIndicator
 export CurvatureRefinementIndicator, VorticityRefinementIndicator
+export InstabilityRefinementIndicator
 export AbstractSurfaceTensionMethod, CSF, CGFM
 export surface_tension!, gravity!, mixture_density
 export VariableStaggeredDiffusionOperator, dynamic_viscosity
@@ -207,6 +208,9 @@ include("two_phase/forces.jl")
 include("single_phase/physics.jl")
 # two_phase
 include("two_phase/physics.jl")
+# mesh/adaptivity
+include("mesh/adaptivity/instability_criteria.jl")
+# two_phase
 include("two_phase/one_velocity.jl")
 # two_phase/two_velocity
 include("two_phase/two_velocity/interphase_drag.jl")

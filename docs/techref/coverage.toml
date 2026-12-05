@@ -1755,6 +1755,7 @@ label = "eq:amr:curvature"
 sources = [
   { file = "src/mesh/adaptivity/phase_criteria.jl", symbol = "refinement_labels!" },
   { file = "src/mesh/adaptivity/phase_criteria.jl", symbol = "_wetted_cut_cell" },
+  { file = "src/mesh/adaptivity/phase_criteria.jl", symbol = "_curvature_cell_error" },
   { file = "src/interface/height_functions.jl", symbol = "_lhf_refinement_status" },
   { file = "src/interface/height_functions.jl", symbol = "_fill_height_values!" }
 ]
@@ -1780,6 +1781,38 @@ tests = [
   { file = "test/mesh/adaptivity.jl", testset = "vorticity refinement indicator" }
 ]
 check = "amr_indicator_check"
+[[claims]]
+label = "eq:amr:instability"
+sources = [
+  { file = "src/mesh/adaptivity/phase_criteria.jl", symbol = "_curvature_cell_error" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_physical_normal" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_vortex_sheet" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_interfacial_instability" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_instability_requested" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_instability_cell_values!" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_instability_block_labels!" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_adaptive_refinement_labels!" }
+]
+tests = [
+  { file = "test/indicator/phase/instability.jl", testset = "Planar interfacial instability: most unstable wavelength and growth rate" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability refinement resolves the most unstable wavelength" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability estimate on a tilted interface with anisotropic cells" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability refinement leaves stable interfaces alone" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability refinement switches on before the unstable band opens" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability refinement keeps its minimum level" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability refinement ignores drops smaller than the unstable wave" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability refinement leaves unresolved interfaces to the curvature criterion" },
+  { file = "test/indicator/phase/instability.jl", testset = "Instability indicator finds the phase pair of the AMR workspace" }
+]
+[[claims]]
+label = "eq:amr:instability-patch"
+sources = [
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_uniform_instability_labels!" },
+  { file = "src/mesh/adaptivity/instability_criteria.jl", symbol = "_instability_level_band" }
+]
+tests = [
+  { file = "test/indicator/phase/instability.jl", testset = "Uniform instability level over a patch" }
+]
 [[claims]]
 label = "eq:amr:interpolation"
 sources = [
@@ -2555,6 +2588,7 @@ check = "solv_cmdgfm_cases"
 "src/mesh/adaptivity/field_transfer.jl" = { class = "equation", chapters = ["ch:mesh-amr", "ch:amr-criteria-transfer"] }
 "src/mesh/adaptivity/geometry_criteria.jl" = { class = "equation", chapters = ["ch:amr-criteria-transfer"] }
 "src/mesh/adaptivity/indicators.jl" = { class = "equation", chapters = ["ch:amr-criteria-transfer"] }
+"src/mesh/adaptivity/instability_criteria.jl" = { class = "equation", chapters = ["ch:amr-criteria-transfer"] }
 "src/mesh/adaptivity/phase_criteria.jl" = { class = "equation", chapters = ["ch:amr-criteria-transfer"] }
 "src/mesh/adaptivity/workspace.jl" = { class = "orchestration", chapters = ["ch:mesh-amr", "ch:amr-criteria-transfer"] }
 "src/operators/gradient.jl" = { class = "equation", chapters = ["ch:discrete-setting"] }

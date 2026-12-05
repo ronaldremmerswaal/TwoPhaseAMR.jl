@@ -428,6 +428,25 @@ only in a block that also holds a mixed cell.
     return @inbounds open[ii, jj] < 1 && conditional[ii, jj] == 1
 end
 
+"""
+    _curvature_cell_error(height_values, curvature, i, j, halo, spacing, cells_per_radius)
+
+Estimate `e_c` of the curvature criterion for interior interface cell `(i, j)`
+of a block: `Inf` where the interface is unresolved (no valid LHF stencil, a
+filament in the height columns, or no finite curvature), else
+`max(dx, dy) |κ| cells_per_radius`. `height_values` are the block's stencil
+values of `_fill_height_values!`, `curvature` its haloed curvature array. The
+interface is resolved in the cell where the estimate is at most one.
+"""
+@inline function _curvature_cell_error(
+        height_values, curvature, i, j, halo, spacing, cells_per_radius
+    )
+    valid_lhf, filament = _lhf_refinement_status(height_values, i + 4, j + 4)
+    kappa = @inbounds curvature[i + halo, j + halo]
+    error = maximum(spacing) * abs(kappa) * cells_per_radius
+    return !valid_lhf || filament || !isfinite(kappa) ? oftype(error, Inf) : error
+end
+
 # A family may only coarsen when its parent would not immediately be refined
 # again. The interface band protects its coarsening families the same way. A
 # contact-line cell is an interface cell in the coarse view even where the fine
@@ -507,15 +526,11 @@ function refinement_labels!(
             wetted_cell && (wetted[b] = true)
             interface_cell = 0 < c < 1 || (wetted_cell && near_interface)
             interface_cell || continue
-            valid_lhf, filament = _lhf_refinement_status(
-                height_values[b], i + 4, j + 4
-            )
-            kappa = @inbounds field.curvature.blocks[b][i + h, j + h]
-            unresolved = !valid_lhf || filament || !isfinite(kappa)
             error = max(
-                error,
-                unresolved ? Inf : maximum(block.spacing) *
-                    abs(kappa) * indicator.cells_per_radius
+                error, _curvature_cell_error(
+                    height_values[b], field.curvature.blocks[b], i, j, h,
+                    block.spacing, indicator.cells_per_radius,
+                ),
             )
         end
         level = block.key.level
