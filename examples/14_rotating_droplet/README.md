@@ -127,7 +127,7 @@ There is a *second*, independent difference in `dispersion.m`: it uses the plana
 | 3 | 1.17842 | 1.12536 | 0.62832 + 0.58747i |
 | 8 | 1.64990 | 1.63718 | 1.48657 |
 
-The [test](../../test/examples/rotating_droplet_example.jl) ports the original discriminant directly and also checks the physical pressure balance, capillary limit, planar limit and integer maximizer independently of that port.
+The [test](https://github.com/ronaldremmerswaal/TwoPhaseAMR.jl/blob/main/test/examples/rotating_droplet_example.jl) ports the original discriminant directly and also checks the physical pressure balance, capillary limit, planar limit and integer maximizer independently of that port.
 
 ## Measuring the radius wave
 
