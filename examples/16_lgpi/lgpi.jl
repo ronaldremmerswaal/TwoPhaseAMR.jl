@@ -98,13 +98,13 @@ function run_example(;
         surface_tension = 7.3e-2, gravity = (0.0, -9.81),
     )
     refinement = isnothing(criteria) ? (
-        InterfaceRefinementIndicator(interface; level = fixed_level, ymin),
-        VorticityRefinementIndicator(
-            liquid_velocity; refine_tolerance = 0.25,
-            coarsen_tolerance = 0.25 / 3,
-            maximum_level = max_level, ymin,
-        ),
-    ) : criteria(; interface, velocity, physics, ymin, fixed_level, max_level)
+            InterfaceRefinementIndicator(interface; level = fixed_level, ymin),
+            VorticityRefinementIndicator(
+                liquid_velocity; refine_tolerance = 0.25,
+                coarsen_tolerance = 0.25 / 3,
+                maximum_level = max_level, ymin,
+            ),
+        ) : criteria(; interface, velocity, physics, ymin, fixed_level, max_level)
     adaptation = AMRWorkspace(mesh, interface, geometry, velocity)
     for pass in 1:(max_level + 1)
         adapt!(adaptation, refinement; step = pass, force = true).changed ||

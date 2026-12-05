@@ -412,8 +412,10 @@ function _uniform_instability_labels!(labels, indicator::InstabilityRefinementIn
     xmin, xmax, ymin, ymax = indicator.region
     for (b, block) in pairs(mesh.blocks)
         x, y = block.origin
-        inside = !(x > xmax || x + block.extent[1] < xmin ||
-            y > ymax || y + block.extent[2] < ymin)
+        inside = !(
+            x > xmax || x + block.extent[1] < xmin ||
+                y > ymax || y + block.extent[2] < ymin
+        )
         wavelength = T(Inf)
         interface = false
         for index in ((b - 1) * cells + 1):(b * cells)
