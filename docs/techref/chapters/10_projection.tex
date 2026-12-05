@@ -191,11 +191,13 @@ and the boundary values vanish,
 $\norm{\velo^{\stage{3}}}^2_{\kinmetric{\facecoef}}=\norm{\velo^{\timelevel{n+1}}}^2_{\kinmetric{\facecoef}}+\dt^2\norm{\forcemap\jumpmat\pres}^2_{\kinmetric{\facecoef}}$,
 by the discrete adjoint relation~\cref{eq:setting:adjoint}: the projection
 removes exactly the kinetic energy of its correction. Where $\rieszopen$ is
-diagonal, $\kinmetric{\facecoef}$ is the diagonal of the staggered masses
-$\stagdens_f\dualvol{f}$ (no solid) and $\stagdens_f\opendualvol{f}$ (one
-velocity with a solid); for the two-velocity coefficient $\twocoef=\aperture{f}/\stagdens_f$
-it is $\aperture{f}\stagdens_f\opendualvol{f}$, the kinetic norm minimised by
-the two-velocity projections on cut faces. With nonzero prescribed boundary
+diagonal, $\kinmetric{\facecoef}$ is the diagonal of the masses
+$\stagdens_f\opendualvol{f}$ of the open staggered volumes
+($\opendualvol{f}=\dualvol{f}$ without solid): the two factors
+$\aperture{f}$ of $\apermat$ cancel the $(\aperture{f})^2$ of $\facecoef$,
+and $\dualscale$ turns $1/\dualvol{f}$ into $1/\opendualvol{f}$. The
+two-velocity projections use the same coefficient~\cref{eq:forces:coefficient}
+and so the same masses. With nonzero prescribed boundary
 values and no open pressure boundary, pressure does work at the boundary,
 \begin{equation*}
   \norm{\velo^{\stage{3}}}^2_{\kinmetric{\facecoef}}
@@ -295,12 +297,12 @@ unknown~\thesis{eqs.~(4.50), (7.48)},
 \end{equation}
 and every present phase velocity is updated by
 $\velo^{\phase,\timelevel{n+1}}_f=\velo^{\phase,\stage{3}}_f-\dt\,\sgrad{\phase}_f$.
-Without solid $\twocoef=\facecoef$ and the common part is the one-velocity
-gradient $\gradw{\facecoef}\pres$; with a solid it is $\gradopen\pres$ with
-the coefficient $\aperture{f}/\stagdens_f$ (\cref{sec:forces:two-velocity}),
-and the stiffness of this map is
-$\stifftv=\jumpmat^{\transpose}\coefmat_{\mathrm{tv}}^{1/2}\rieszopen\coefmat_{\mathrm{tv}}^{1/2}\jumpmat$,
-$\coefmat_{\mathrm{tv}}=\diag{\twocoef}$. Two identities follow from
+As $\twocoef=\facecoef$, the common part is the one-velocity gradient,
+$\gradw{\facecoef}\pres$ without solid and $\gradopen\pres$ with one
+(\cref{eq:forces:map-gradient}), and the stiffness of this map is
+$\stifftv=\jumpmat^{\transpose}\coefmat^{1/2}\rieszopen\coefmat^{1/2}\jumpmat$,
+the interior stiffness of the one-velocity projection without its open
+pressure faces (\cref{eq:setting:stiffness}). Two identities follow from
 $\gfmthing^{\gas}_f-\gfmthing^{\liq}_f=\facemass{}{f}$ and
 $\facemass{\liq}{f}\gfmthing^{\liq}_f+\facemass{\gas}{f}\gfmthing^{\gas}_f=0$:
 \begin{equation}\label{eq:projection:phase-identities}
@@ -914,6 +916,13 @@ and operator of the one-velocity pressure solver are shared. Tests:
 \testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{Equal-density CMDGFM phase-exchange symmetry},
 \testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM projection invariants}
 (defects, margin and momentum identity on periodic and cut composite meshes),
+\testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM rows follow the pressure map on faces cut by solid and interface}
+(for any $(\pres,\gradjump)$ the pressure and jump rows
+of~\cref{eq:projection:cmdgfm-system} are, to $10^{-13}$, the mixture flux
+and the row functionals of the phase gradients~\cref{eq:projection:phase-gradient},
+on uniform and composite meshes whose mixed faces and inference donors a
+solid cuts: the coupling $\apgfm{}$ and the donor rows of
+$\forcemaptv\jumpmat$ follow the operator),
 \testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM block-preconditioned BiCGSTAB}.
 \apitype{LinearJumpInference}~\cref{eq:projection:cmdgfm-row-linear,eq:projection:tangential-row,eq:projection:normal-row,eq:projection:crossing-limiter}:
 second donors and fallbacks \srcsym{src/two_phase/projection/cmdgfm_projection.jl}{_cmdgfm_second_donors!},

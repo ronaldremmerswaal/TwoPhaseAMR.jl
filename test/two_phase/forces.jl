@@ -159,7 +159,9 @@ end
 @testset "CMDGFM cut composite constant-curvature drop force map (#76)" begin
     # The audit fixture has a refined right half and a sloped solid clear of
     # the drop. The composite inverse metric nevertheless couples some drop
-    # jumps to partially open solid faces.
+    # jumps to partially open solid faces. The projection's map is the
+    # one-velocity cut-cell map, coefficient (aperture)^2/rho; the former
+    # two-velocity coefficient aperture/rho gives a map it does not remove.
     mesh = BlockTreeMesh(
         base_mesh = (16, 16), block_size = (4, 4), extent = (8.0, 8.0),
         periodic = (false, false), max_level = 1,
@@ -217,15 +219,26 @@ end
         @test maximum(abs, expected.interior .- gradient.interior) <=
             2048eps() * max(1.0, maximum(abs, expected.interior))
 
-        # Ensure this fixture actually distinguishes the old one-velocity map.
+        # The projection's map is the one-velocity map, and this fixture
+        # distinguishes it from the map of the former coefficient a/rho.
         if formulation isa CSF
-            old_operator = PoissonOperator(interface, geometry; density)
-            old_force = FaceVelocity(mesh)
+            one_operator = PoissonOperator(interface, geometry; density)
+            one_force = FaceVelocity(mesh)
             surface_tension!(
-                old_force, interface, old_operator, EllipticWorkspace(old_operator);
+                one_force, interface, one_operator, EllipticWorkspace(one_operator);
                 sigma, formulation, curvature,
             )
-            @test maximum(abs, old_force.interior .- expected.interior) > 1.0e-10
+            @test one_force.interior == expected.interior
+            former_operator = TwoPhaseAMR._replace_face_coefficient(
+                PoissonOperator(interface, geometry; density),
+                geometry.aperture ./ mixture_density(interface, density, geometry),
+            )
+            former_force = FaceVelocity(mesh)
+            surface_tension!(
+                former_force, interface, former_operator,
+                EllipticWorkspace(former_operator); sigma, formulation, curvature,
+            )
+            @test maximum(abs, former_force.interior .- expected.interior) > 1.0e-10
         end
 
         TwoPhaseAMR._phase_force_substep!(
@@ -266,13 +279,13 @@ end
             @test maximum(abs, active) <= 1.0e-9 * force_scale
         end
         if formulation isa CSF
-            # Counterfactual of issue #76: the same jump through the
-            # one-velocity coefficient a^2/rho leaves a velocity at the cut
-            # face (aperture 0.8) that the composite metric couples to the
-            # drop's jumps, although the solid does not touch the drop.
+            # Counterfactual of issue #76: the same jump through the former
+            # coefficient a/rho leaves a velocity at the cut face (aperture
+            # 0.8) that the composite metric couples to the drop's jumps,
+            # although the solid does not touch the drop.
             phases = (FaceVelocity(mesh), FaceVelocity(mesh))
             for phase in phases
-                phase.interior .= dt .* old_force.interior
+                phase.interior .= dt .* former_force.interior
             end
             TwoPhaseAMR._mark_inactive_phase_velocities!(phases, interface)
             former = project!(
@@ -286,7 +299,7 @@ end
                 value = phase.interior[index]
                 isnan(value) || (worst = max(worst, abs(value)))
             end
-            @test worst > 1.0e-3 * dt * maximum(abs, old_force.interior)
+            @test worst > 1.0e-3 * dt * maximum(abs, former_force.interior)
         end
     end
 end
