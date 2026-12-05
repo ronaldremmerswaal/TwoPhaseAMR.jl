@@ -484,10 +484,10 @@ where their phase has no staggered volume.
 \item \emph{End-of-step boundary values} of both phases at
   $\timevar^{\timelevel{n+1}}$, here before the forces.
 \item \emph{Pressure map.} For the CMDGFM without a solid the transported
-  interface is reconstructed and the one-velocity coefficient rebuilt, so
-  that $\forcemaptv=\forcemap$; with a solid the CMDGFM uses the operator
-  that it caches, with the coefficient $\twocoef$ of the transported
-  fractions (\cref{sec:forces:two-velocity}).
+  interface is reconstructed and the one-velocity coefficient rebuilt; with
+  a solid the CMDGFM uses the operator that it caches, its coefficient
+  $\twocoef=\facecoef$ rebuilt for the transported fractions. Either way
+  $\forcemaptv=\forcemap$ (\cref{sec:forces:two-velocity}).
 \item \emph{Phase forces.} The common increments
   $\dt\forcemaptv\fjump{\surftens}+\dt\forcemaptv\fjump{\gravacc}$ are added
   to both phases where they are present~\cref{eq:forces:two-velocity},

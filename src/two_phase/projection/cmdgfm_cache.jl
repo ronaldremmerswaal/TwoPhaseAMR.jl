@@ -239,7 +239,7 @@ function _cmdgfm_check_shared_operator(solver, operator, data)
     interface = solver.interface
     isnothing(interface.geometry) || throw(
         ArgumentError(
-            "a cut-cell CMDGFM operator cannot share the one-velocity A²/rho operator"
+            "a cut-cell CMDGFM projection builds its own pressure operator and cannot share one"
         )
     )
     operator.mesh === interface.mesh &&

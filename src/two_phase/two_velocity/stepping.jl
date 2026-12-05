@@ -294,8 +294,9 @@ function _two_velocity_pressure_operator!(solver, workspace, state, model)
         _refresh_pressure_substep!(solver, workspace, model)
         return solver.pressure_solver.operator
     end
-    # Cut-cell CMDGFM uses its own pressure operator. In particular, the
-    # two-velocity cut-cell coefficient is A/rho, not A²/rho.
+    # Cut-cell CMDGFM uses the operator its projection caches, rebuilt here
+    # for the transported fractions. Its coefficient is the one-velocity
+    # A²/rho; the flow's own pressure operator is not refreshed.
     return _phase_force_pressure_operator!(
         state.projection_solver, state.projection_workspace,
     )

@@ -102,18 +102,16 @@ momentum~\cref{eq:momentum:density}, of the viscous mass matrix
     (\aperture{f})^2/\stagdens_f, & \text{solid},
   \end{cases}
   \qquad
-  \twocoef_f=\begin{cases}
-    1/\stagdens_f, & \text{no solid},\\
-    \aperture{f}/\stagdens_f, & \text{solid},
-  \end{cases}
+  \twocoef_f=\facecoef_f,
 \end{equation}
 where $\facecoef$ is the one-velocity coefficient of the elliptic operator
 of \cref{sec:setting:elliptic} (material part $\matcoef_f=1/\stagdens_f$
 of the cut-cell coefficient) and $\twocoef$ the common pressure coefficient
-of the two-velocity projections, which minimise the correction in the
-kinetic norm of the open staggered volumes (\cref{ch:projection}). With a
-solid the two coefficients differ by the factor $\aperture{f}$ on every cut
-face, the two force maps by the congruence of \cref{sec:forces:two-velocity}.
+of the two-velocity projections, the same coefficient in the operator that
+the projection caches (\cref{sec:forces:two-velocity}). With the cut-cell
+metric both measure the correction of a face with the mass
+$\stagdens_f\opendualvol{f}$ of its open staggered volume
+(\cref{eq:projection:one-energy}).
 A single phase of density $\dens$ has $\facecoef_f=1/\dens$ (times
 $(\aperture{f})^2$ with a solid), so that the pressure carries physical
 units. The two-phase coefficient is rebuilt from the transported fractions
@@ -129,11 +127,17 @@ via \srcsym{src/two_phase/forces.jl}{_staggered_liquid_fraction}
 and \srcsym{src/two_phase/forces.jl}{_mixture_density!};
 \apifun{PoissonOperator}\code{(interface[, geometry]; density)}~\cref{eq:forces:coefficient}
 in \srcsym{src/two_phase/forces.jl}{PoissonOperator}; the two-velocity
-coefficient in \srcsym{src/two_phase/projection/common.jl}{_projection_pressure_operator};
+operator \srcsym{src/two_phase/projection/common.jl}{_projection_pressure_operator}
+builds the same operator without open pressure boundary faces;
 refresh \srcsym{src/two_phase/stepping.jl}{_refresh_pressure_substep!}.
 Test: \testsym{test/two_phase/forces.jl}{Variable-density balanced CSF and CGFM projection}
 ($\facecoef=1/\stagdens$ bitwise), \testsym{test/indicator/geometry.jl}{Cut-cell AMR forces retain balanced pressure cancellation}
-($\facecoef=(\aperture{})^2/\stagdens$ bitwise).
+($\facecoef=(\aperture{})^2/\stagdens$ bitwise),
+\testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM balance needs the projection's force map (#76)}
+($\twocoef=(\aperture{})^2/\stagdens$ face by face) and
+\testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM cut faces carry their open staggered mass}
+(a stream over a cut solid: one CMDGFM step gives the one-velocity speeds
+next to the solid and in the bulk to $10^{-4}$).
 \end{implnote}
 
 \section{Semi-discrete forces: the force map}\label{sec:forces:map}
@@ -197,7 +201,7 @@ guarantees by refreshing it once and using it for both
 (\cref{sec:forces:time}). A projection with another coefficient leaves a
 velocity of the size of the force: $0.32$ of
 $\dt\max_f\abs{(\forcemap\fjump{})_f}$ with the coefficient of a displaced
-drop, $1.45$ with the two-velocity coefficient $\twocoef$ on the cut mesh
+drop, $1.45$ with the coefficient $\aperture{f}/\stagdens_f$ on the cut mesh
 (derivation audit, \code{proof_review/eq-forces-balance/}). No balance is
 claimed for a curvature that varies from face to face, for a face with
 unresolved curvature (\cref{sec:forces:curvature}), and for gravity where the
@@ -832,72 +836,73 @@ velocities,
 \end{equation}
 except where a phase is absent (\code{NaN}), with the force map
 $\forcemaptv$ of the projection that follows (\cref{ch:projection}, CMDGFM):
-the map~\cref{eq:forces:map} with the common coefficient
-$\twocoef$~\cref{eq:forces:coefficient} of the two-velocity projections in
-place of $\facecoef$ and the same $\rieszmat$, evaluated with the pressure
-operator that the selected projection caches, its coefficient rebuilt from
-the transported fractions. Without a solid $\twocoef=\facecoef$ and
-$\forcemaptv=\forcemap$, and the step uses the one-velocity operator,
-refreshed only when $\surftens>0$ or $\gravacc\neq\mathbf{0}$. With a solid
-the two maps are congruent, $\forcemap=\apermat^{1/2}\forcemaptv\apermat^{1/2}$
-with $\apermat=\diag{\aperture{}}$, so that
-$\forcemap\fjump{}=\apermat^{1/2}\forcemaptv(\apermat^{1/2}\jump{})$: at a
-face whose row of $\rieszmat$ is diagonal both maps are diagonal there,
-$(\forcemaptv\fjump{})_f=\fjump{}_f/(\stagdens{f}\,\opendualvol{f})$, so that
-$(\forcemap\fjump{})_f=\aperture{f}\,\fjump{}_f/(\stagdens{f}\,\opendualvol{f})$,
-the face acceleration of~\cref{eq:forces:conforming}; while at a level transition a row that
-$\rieszmat$ couples mixes faces whose apertures differ, so that
-$(\forcemap\fjump{})_f\neq\aperture{f}(\forcemaptv\fjump{})_f$ there.
-The projection assembles its own system with the coefficient
+the map~\cref{eq:forces:map} of the pressure operator that the selected
+projection caches, its coefficient $\twocoef$~\cref{eq:forces:coefficient}
+rebuilt from the transported fractions. As $\twocoef=\facecoef$ and the
+metric $\rieszmat$ is the same, $\forcemaptv=\forcemap$ on the interior
+faces, with or without a solid. Without a solid the step uses the
+one-velocity operator itself, refreshed only when $\surftens>0$ or
+$\gravacc\neq\mathbf{0}$; with a solid it uses the operator of the
+projection. The projection assembles its own system with the coefficient
 $\twocoef$ and the gradient-jump unknowns $\gradjump$ with phase
 coefficients $\gfmthing^{\phase}$; the forces enter it through the predictor
 only, and its common pressure gradient $\forcemaptv\jumpmat\pres$ uses the
 map of the increment. The phase gradients of CMDGFM differ by $\gradjump$
 alone, and for equal phase increments the jump unknowns stayed zero in every
 case of the derivation audit (\code{proof_review/eq-forces-two-velocity/}),
-so that CMDGFM acts as the one-velocity projection with the coefficient
-$\twocoef$: by~\cref{eq:forces:balance} for $\forcemaptv$, it returns the
-rest state exactly if the jumps are those of a cell function on the faces
-with $\aperture{f}>0$, with or without a solid (for gravity the
-condition~\cref{eq:forces:hydrostatic}). Measured, one inviscid step of
-\apifun{simulate!} from rest of the planar heavy liquid of
-\cref{sec:forces:gravity} ($\gravacc=(0,-1)$, densities $(1000,1)$,
+so that CMDGFM acts as the one-velocity projection: by~\cref{eq:forces:balance}
+for $\forcemaptv$, it returns the rest state exactly if the jumps are those
+of a cell function on the faces with $\aperture{f}>0$, with or without a
+solid (for gravity the condition~\cref{eq:forces:hydrostatic}). Measured,
+one inviscid step of \apifun{simulate!} from rest of the planar heavy liquid
+of \cref{sec:forces:gravity} ($\gravacc=(0,-1)$, densities $(1000,1)$,
 $\dt=0.01$, tolerance $10^{-10}$) leaves, relative to $\dt\abs{\gravacc}$:
 at most $\chkStepOne$ with one velocity (uniform and composite, without
 solid and with a solid in the gas or in the liquid); with CMDGFM
 $\chkStepCmdgfm$ without solid, and $\chkStepCmdgfmSolidUniform$ (uniform)
-and $\chkStepCmdgfmSolidAmr$ (composite) with a solid in either phase. A drop with prescribed constant curvature,
-its CSF force added to both phases and projected by CMDGFM, keeps at most
-$\chkTensionTwoCmdgfm$ of the increment without solid and
-$\chkTensionTwoCmdgfmCut$ on the cut mesh ($\chkTensionTwoOne$ with one
-velocity). Until \issue{76} (PR~\#81) the increments used the one-velocity
-map $\forcemap$ of the cut-cell operator, i.e.\ the same jumps through
-$\apermat^{1/2}\forcemaptv\apermat^{1/2}$, whereas the projection removes
-gradients of $\forcemaptv$ alone: it balances that increment if and only if
-$\apermat^{1/2}\forcemaptv(\apermat^{1/2}\jump{})$ lies in the range of
-$\forcemaptv\jumpmat$, which at a face whose row of $\rieszmat$ is diagonal
-reduces to $\aperture{f}\jump{}_f$ being the jump of a cell function.
-Without a solid $\forcemaptv=\forcemap$ bitwise; on a conforming mesh with
-a solid every row is diagonal, and the one-velocity increment is balanced
-exactly when the aperture-weighted jumps are those of a cell function, which
-holds for the planar state of \cref{sec:forces:gravity} because its
-$\aperture{f}=1$ on every face that carries a jump. At a level transition
-the row of $\rieszmat$ mixes those faces with the cut face at
-$\aperture{f}=0.8$, so
-$\apermat^{1/2}\forcemaptv(\apermat^{1/2}\jump{})$ leaves the range even
-though $\jump{}$ is the jump of a cell function, and the one-velocity
-increment of the gravity or CSF jumps leaves $\chkStepCmdgfmFormer$ of
-$\dt\abs{\gravacc}$ (projection only, the largest of the composite cases
-with a solid; the full step left $0.029$ with the solid in the gas and
-$0.030$ with it in the liquid). The cut-mesh drop behaves alike: the solid
-does not touch it, but one cut face with $\aperture{f}=0.8$ at the level
-transition is coupled through $\rieszmat$ to the drop's CSF jumps, and the
-one-velocity increment leaves $0.013$ of it, while CGFM, whose jump never
-reaches that row, is balanced ($\chkTensionTwoCgfmCut$). With the increment evaluated through $\forcemaptv$ the
-two maps agree, the balance reduces to the hydrostatic
-condition~\cref{eq:forces:hydrostatic}, and the same projections leave
-$1.1\times10^{-10}$, $4.3\times10^{-11}$ and $2.2\times10^{-12}$
-(derivation audit, \code{proof_review/eq-forces-two-velocity/}).
+and $\chkStepCmdgfmSolidAmr$ (composite) with a solid in either phase. A
+drop with prescribed constant curvature, its CSF force added to both phases
+and projected by CMDGFM, keeps at most $\chkTensionTwoCmdgfm$ of the
+increment without solid and $\chkTensionTwoCmdgfmCut$ on the cut mesh
+($\chkTensionTwoOne$ with one velocity; CGFM $\chkTensionTwoCgfmCut$ on the
+cut mesh). An increment through another map
+is not removed. With a solid the map $\forcemap'$ of the coefficient
+$\aperture{f}/\stagdens_f$ is congruent to $\forcemap$,
+$\forcemap=\apermat^{1/2}\forcemap'\apermat^{1/2}$ with
+$\apermat=\diag{\aperture{}}$, and at a face whose row of $\rieszmat$ is
+diagonal $(\forcemap'\fjump{})_f=\fjump{}_f/(\stagdens_f\opendualvol{f})$,
+the acceleration of~\cref{eq:forces:conforming} divided by $\aperture{f}$;
+at a level transition a row of $\rieszmat$ mixes faces whose apertures
+differ. On the composite planar fixture with a solid, the cut face at
+$\aperture{f}=0.8$ at the transition is coupled to faces that carry the
+gravity jump, and the increment of the same jumps through $\forcemap'$
+leaves $\chkStepCmdgfmFormer$ of $\dt\abs{\gravacc}$ (projection only, the
+largest of the composite cases with a solid).
+
+\emph{Former maps.} The coefficient $\aperture{f}/\stagdens_f$ was the
+two-velocity coefficient. It gives a cut face the mass
+$\aperture{f}\stagdens_f\opendualvol{f}$ (\cref{eq:projection:one-energy}),
+$\aperture{f}$ times that of its open staggered volume, so that at a
+diagonal row of $\rieszmat$ the same pressure jump accelerates the face
+$1/\aperture{f}$ times as much, and the projection
+over-corrected the cut faces: in a liquid channel, periodic in $x$, over a
+long flat elliptic bump at the bathymetry resolution of the LGPI example, one
+step of a uniform stream left the largest speed next to the solid $1.38$
+times that of one velocity and $1.41$ times the bulk speed (one velocity:
+$1.01$), a sheet of tangential velocity and vorticity along the nearly
+grid-aligned solid. Until \issue{76} (PR~\#81) the increments moreover used
+the one-velocity map $\forcemap$, whereas the projection removed gradients
+of $\forcemap'$ alone: it balanced such an increment if and only if
+$\apermat^{1/2}\forcemap'(\apermat^{1/2}\jump{})$ lay in the range of
+$\forcemap'\jumpmat$, which at the transition of the planar fixture failed
+although $\jump{}$ is the jump of a cell function: one projection left
+$3.0\times10^{-2}$ of $\dt\abs{\gravacc}$ (the full step $0.029$ with the
+solid in the gas and $0.030$ with it in the liquid), and of the CSF
+increment of the cut-mesh drop, which the solid does not touch, $0.013$,
+while CGFM, whose jump never reaches that row, was balanced. PR~\#81
+evaluated the increments with the map of the projection, which left
+$1.1\times10^{-10}$, $4.3\times10^{-11}$ and $2.2\times10^{-12}$ of the same
+projections (derivation audit, \code{proof_review/eq-forces-two-velocity/}).
 
 \begin{deviation}{Two-velocity forces}\label{dev:forces:two-velocity}
 The thesis puts surface tension into the jump conditions of the
@@ -908,7 +913,7 @@ as one common explicit increment~\cref{eq:forces:two-velocity}, computed with
 the pressure map of the projection, to both phases; its projections apply
 $\gfmthing^{\phase}$ to $\gradjump$ only, so no physical value jump
 $\pvaljump$ is imposed. The balance statements of \cref{sec:forces:map}
-carry over to CMDGFM with $\twocoef$ in place of $\facecoef$.
+carry over to CMDGFM, whose map is $\forcemaptv=\forcemap$.
 \end{deviation}
 
 \begin{implnote}
@@ -921,18 +926,23 @@ the refresh of the one-velocity operator without a solid in
 \srcsym{src/two_phase/two_velocity/stepping.jl}{step!}; the phase gradients
 \srcsym{src/two_phase/projection/common.jl}{_projection_gradient_core!}.
 Tests: \testsym{test/two_phase/forces.jl}{CMDGFM cut composite constant-curvature drop force map (#76)}
-(the force stage applies the projection's map, and CMDGFM removes the
-constant-curvature CSF and CGFM force on the cut composite mesh to
-$10^{-9}$ of the increment, while the one-velocity increment of the same
-jumps is not removed), \testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM hydrostatic rest with embedded solids (issue #76)}
+(the force stage applies the projection's map, which equals the
+one-velocity map, and CMDGFM removes the constant-curvature CSF and CGFM
+force on the cut composite mesh to $10^{-9}$ of the increment, while the
+increment of the same jumps through $\forcemap'$ is not removed),
+\testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM hydrostatic rest with embedded solids (issue #76)}
 (one step of the composite planar fixture with a solid in either phase stays
 at rest to $10^{-9}\dt\abs{\gravacc}$),
 \testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM balance needs the projection's force map (#76)}
-(the coefficients of the two operators, $\facecoef=\aperture{f}\,\twocoef$,
-and the two increments through the projection). Checks:
-\code{hydrostatic_step}, \code{two_velocity_tension} and
-\code{hydrostatic_former_step} (the one-velocity counterfactual); residual of
-the former map in the derivation audit
+(the coefficient $\twocoef=(\aperture{f})^2/\stagdens_f$ face by face, and
+the increments through $\forcemaptv$ and $\forcemap'$ through the
+projection), \testsym{test/two_phase/two_velocity/projection/cmdgfm_projection.jl}{CMDGFM cut faces carry their open staggered mass}
+(the stream over the bump: one CMDGFM step gives the one-velocity speeds to
+$10^{-4}$; the bump in liquid below gas at rest stays at rest to
+$10^{-8}\dt\abs{\gravacc}$ after two steps). Checks: \code{hydrostatic_step},
+\code{two_velocity_tension} and \code{hydrostatic_former_step} (the
+increment through $\forcemap'$); residual of the map $\forcemap$ under the
+former projection in the derivation audit
 \code{proof_review/eq-forces-two-velocity/}.
 \end{implnote}
 
