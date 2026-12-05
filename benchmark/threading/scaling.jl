@@ -8,8 +8,8 @@
 #   cylinder[_fine]      example 06 at max_level 3 (4), wake/geometry AMR and the
 #                        example's diagnostics; `cylinder[_fine]_noforce` drops
 #                        the example's serial `pressure_force` diagnostics;
-#   stokes3_one[_fine]   example 15 with OneVelocityModel() at max_level 5 (6);
-#   stokes3_two[_fine]   example 15 with TwoVelocityModel() at max_level 5 (6);
+#   stokes3_one[_fine]   example 16 with OneVelocityModel() at max_level 5 (6);
+#   stokes3_two[_fine]   example 16 with TwoVelocityModel() at max_level 5 (6);
 #   capillary[_fine]     CMDGFM capillary wave k = 4 (example 07 setup, base mesh
 #                        32×96 cells in 8² blocks) with interface AMR to
 #                        max_level 2 (3); the interface barely moves, so no regrid.
@@ -36,7 +36,7 @@ module Cylinder
     include(joinpath(Main.EXAMPLES, "06_cylinder_flow", "cylinder_flow.jl"))
 end
 module Stokes3
-    include(joinpath(Main.EXAMPLES, "15_stokes3_wave", "stokes3_wave.jl"))
+    include(joinpath(Main.EXAMPLES, "16_stokes3_wave", "stokes3_wave.jl"))
 end
 
 function taylor_green_flow(level)

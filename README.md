@@ -7,11 +7,11 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="examples/15_stokes3_wave/assets/readme_dark.gif">
-  <img alt="Vorticity and interface of a third-order Stokes wave that plunges, traps a gas pocket, and splashes up on an adaptive quadtree mesh" src="examples/15_stokes3_wave/assets/readme_light.gif">
+  <source media="(prefers-color-scheme: dark)" srcset="examples/16_stokes3_wave/assets/readme_dark.gif">
+  <img alt="Vorticity and interface of a third-order Stokes wave that plunges, traps a gas pocket, and splashes up on an adaptive quadtree mesh" src="examples/16_stokes3_wave/assets/readme_light.gif">
 </picture>
 
-*[Third-order Stokes wave breaking on an adaptive quadtree mesh: vorticity, PLIC interface, and blocks over the second half of the first period (one-velocity model, level 5)](examples/15_stokes3_wave/)*
+*[Third-order Stokes wave breaking on an adaptive quadtree mesh: vorticity, PLIC interface, and blocks over the second half of the first period (one-velocity model, level 5)](examples/16_stokes3_wave/)*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="examples/13_interfacial_instability/assets/readme_dark.gif">

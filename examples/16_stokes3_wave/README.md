@@ -1,4 +1,4 @@
-# 15 – Third-order Stokes wave
+# 16 – Third-order Stokes wave
 
 A steep, finite-depth wave propagates for two nominal periods on an adaptively refined two-phase mesh.
 
@@ -37,14 +37,14 @@ The viscosity pair is `(1/Re, 1/(51.15Re))`. The plotted reference is the third-
 From the repository root:
 
 ```julia
-include("examples/15_stokes3_wave/stokes3_wave.jl")
+include("examples/16_stokes3_wave/stokes3_wave.jl")
 run = run_example(max_level=3)  # one nominal wave period
 print_simulation_summary(run.flow, run.result)
 ```
 
 ```sh
-julia --project=examples examples/15_stokes3_wave/make_figures.jl
-julia --project=examples examples/15_stokes3_wave/stokes3_wave.jl
+julia --project=examples examples/16_stokes3_wave/make_figures.jl
+julia --project=examples examples/16_stokes3_wave/stokes3_wave.jl
 ```
 
 Append `--studio` to the example command to follow the run in a browser;
