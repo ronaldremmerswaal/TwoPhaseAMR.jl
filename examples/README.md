@@ -26,11 +26,12 @@ Poisson projection is case T7 of the two-velocity verification suite
 | 14 | [Taylor–Culick retraction](14_taylor_culick/) | Capillary retraction of a planar sheet | Two velocity | Level 3, T=12; 851 steps, 71.9 s |
 | 15 | [Stokes wave](15_stokes3_wave/) | Nonlinear free-surface wave | One velocity | Level 5, one period; unmeasured |
 | 16 | [Large gas-pocket impact](16_lgpi/) | Gravity wave over bathymetry | Two velocity | Level 4, 1.2 gravity periods; unmeasured (gallery level-3 setup and simulation 2710.5 s) |
+| 17 | [Rotating droplet](17_rotating_droplet/) | Circular Kelvin–Helmholtz and centrifugal instability | Two velocity, no drag | 16 cells per radius, T=0.65; 39 steps |
 
 Warm timings are second calls in one process; first-call compilation is
 additional. See each page for docs-size runs and validation details.
 
-Current gallery measurements were taken with Julia 1.12.7 on an AMD Ryzen 9
+Unless noted on an example's page, gallery measurements were taken with Julia 1.12.7 on an AMD Ryzen 9
 5950X, using one Julia thread and one BLAS thread. Setup/simulation timings
 exclude package loading and may include just-in-time compilation; individual
 pages identify the settings and whether a measurement is warm or shared.
@@ -59,7 +60,7 @@ cases, a low `max_level` and short `final_time` make a quick initial run.
 
 ## Studio
 
-Examples 01–16 can opt into live browser viewing from the command line:
+Examples 01–17 can opt into live browser viewing from the command line:
 
 ```sh
 julia -t 2,1 --project=examples examples/07_capillary_wave/capillary_wave.jl --studio
