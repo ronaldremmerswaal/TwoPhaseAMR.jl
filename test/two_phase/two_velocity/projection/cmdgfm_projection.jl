@@ -700,12 +700,14 @@ end
 end
 
 @testset "CMDGFM balance needs the projection's force map (#76)" begin
-    # On a composite mesh with a solid the one-velocity cut-cell coefficient
-    # (aperture)^2/rho and the two-velocity coefficient aperture/rho differ by
-    # the aperture on every cut face, and the inverse metric couples the cut
+    # On a composite mesh with a solid the inverse metric couples the cut
     # face at the level transition to faces that carry the gravity jump. A
     # projection removes gradients of its own map only, so the increment has
-    # to be evaluated with that map (PR #81); this pins both halves.
+    # to be evaluated with that map (PR #81); this pins both halves. The
+    # projection's coefficient is the one-velocity cut-cell (aperture)^2/rho;
+    # the former two-velocity coefficient aperture/rho, which differs by the
+    # aperture on every cut face, gives a map that the projection does not
+    # remove.
     gravity = (0.0, -1.0)
     density = (1000.0, 1.0)
     dt = 1.0e-3
@@ -724,13 +726,15 @@ end
     two_velocity = CMD._phase_force_pressure_operator!(
         solver, CMDGFMProjectionWorkspace(solver),
     )
-    one_velocity = PoissonOperator(interface, geometry; density)
+    rho = mixture_density(interface, density, geometry)
+    former = CMD._replace_face_coefficient(
+        PoissonOperator(interface, geometry; density), geometry.aperture ./ rho,
+    )
     @test any(a -> 0 < a < 1, geometry.aperture)
-    # The coefficients are the hypothesis: a^2/rho against a/rho.
+    # The coefficient is the hypothesis: (aperture)^2/rho, face by face.
     for index in eachindex(geometry.aperture)
-        aperture = geometry.aperture[index]
-        @test one_velocity.face_coefficient[index] ≈
-            aperture * two_velocity.face_coefficient[index] rtol = 128eps()
+        @test two_velocity.face_coefficient[index] ≈
+            geometry.aperture[index]^2 / rho[index] rtol = 128eps()
     end
     function leftover(operator)
         acceleration = FaceVelocity(mesh)
@@ -759,7 +763,154 @@ end
         return worst / scale
     end
     @test leftover(two_velocity) <= 1.0e-9
-    @test leftover(one_velocity) > 1.0e-3
+    @test leftover(former) > 1.0e-3
+end
+
+_bump_levelset(x, y) = hypot(x / 1.8, y / 0.28) - 1
+
+# Liquid in a channel, periodic in x, over a long flat elliptic bump at the
+# bathymetry resolution of the LGPI example (h = 0.05, bump height 5.6h):
+# a uniform stream `-speed`, or with `height` a gas layer above it.
+function _bump_channel_flow(velocity_model; speed = 0.0, height = nothing, dt = 4.0e-3)
+    mesh = BlockTreeMesh(
+        base_mesh = (80, 12), block_size = (4, 4), origin = (-2.0, 0.0),
+        extent = (4.0, 0.6), periodic = (true, false),
+    )
+    geometry = GeometryField(mesh, _bump_levelset; lipschitz = 1 / 0.28)
+    interface = InterfaceField(
+        mesh, isnothing(height) ? ((x, y) -> -1.0) : ((x, y) -> y - height);
+        geometry, lipschitz = 1,
+    )
+    physics = TwoPhase(
+        interface; density = (1000.0, 1.0),
+        dynamic_viscosity = (1.0e-3, 1.75e-5), gravity = (0.0, -9.81),
+    )
+    stream(x, y, time, axis) = axis == 1 ? -speed : 0.0
+    velocity = velocity_model isa TwoVelocityModel ? (stream, stream) : stream
+    return FlowSimulation(
+        mesh, physics; velocity_model, velocity, geometry,
+        boundary = FreeSlip(), dt,
+    )
+end
+
+@testset "CMDGFM cut faces carry their open staggered mass" begin
+    # The stream becomes a potential flow at the first projection. CMDGFM
+    # must give a cut face the kinetic mass rho V^open of its open staggered
+    # volume, as one velocity does. The former common coefficient
+    # aperture/rho gave it a rho V^open: one step raised the largest speed
+    # next to the solid to 1.660, against 1.205 with one velocity (bulk
+    # 1.19), a sheet of tangential velocity along the nearly grid-aligned
+    # solid.
+    function speeds(velocity_model)
+        flow = _bump_channel_flow(velocity_model; speed = 1.0)
+        simulate!(flow, 4.0e-3)
+        @test flow.steps == 1
+        shared = flow.velocity isa FaceVelocity
+        speed = visualization_values(
+            shared ? flow.velocity : flow.velocity[1], CentredMagnitude();
+            interface = shared ? nothing : flow.interface, phase = :liquid,
+        )
+        mesh = flow.interface.mesh
+        nx, ny = mesh.block_size
+        near = far = 0.0
+        for (b, block) in pairs(mesh.blocks), j in 1:ny, i in 1:nx
+            CMD._get(flow.system.geometry.open_fraction, CellRef(b, i, j)) > 0 || continue
+            value = speed[(b - 1) * nx * ny + (j - 1) * nx + i]
+            isfinite(value) || continue
+            # Within three cells of the solid, measured across the bump.
+            if abs(_bump_levelset(cellcenter(mesh, b, i, j)...)) * 0.28 <
+                    3maximum(block.spacing)
+                near = max(near, value)
+            else
+                far = max(far, value)
+            end
+        end
+        return (; near, far)
+    end
+    one = speeds(OneVelocityModel())
+    two = speeds(TwoVelocityModel(pressure_projection = CMDGFMProjection()))
+    @test one.near <= 1.02one.far
+    @test two.near ≈ one.near rtol = 1.0e-4
+    @test two.far ≈ one.far rtol = 1.0e-4
+
+    # The bump in liquid below a gas layer at rest stays at rest: the
+    # gravity jumps go through the projection's own map (about 1.4e-10
+    # dt|g| per step is left).
+    dt = 4.0e-3
+    flow = _bump_channel_flow(
+        TwoVelocityModel(pressure_projection = CMDGFMProjection());
+        height = 0.45, dt,
+    )
+    simulate!(flow, 2dt; tolerance = 1.0e-10)
+    @test flow.steps == 2
+    for phase in flow.velocity
+        @test maximum(v -> isnan(v) ? 0.0 : abs(v), phase.interior) <=
+            1.0e-8 * dt * 9.81
+    end
+end
+
+@testset "CMDGFM rows follow the pressure map on faces cut by solid and interface" begin
+    # A nearly flat interface crosses a wavy solid floor eight times: mixed
+    # faces cut by the solid carry jump unknowns, and rows reach cut donors.
+    # For any (p, xi) the pressure rows of the assembled system are the
+    # mixture flux of the phase gradients of cmdgfm_gradient!, and the jump
+    # rows are the row functionals of those gradients: the coupling
+    # a_zeta/m and the gradient rows of the donors follow the operator.
+    floor_height(x) = 3.9 + 0.7sinpi(x / 1.1)
+    for composite in (false, true),
+            jump_inference in (ConstantJumpInference(), LinearJumpInference())
+        mesh = BlockTreeMesh(
+            base_mesh = (16, 16), block_size = (4, 4), extent = (8.0, 8.0),
+            periodic = (false, false), max_level = composite ? 1 : 0,
+            refine = (key, origin, extent) ->
+            composite && key.level == 0 && key.i >= 2,
+        )
+        geometry = GeometryField(
+            mesh, (x, y) -> (y - floor_height(x)) / hypot(1, 0.7pi / 1.1);
+            lipschitz = 1,
+        )
+        interface = InterfaceField(
+            mesh, (x, y) -> (y - 4.0 - 0.05(x - 4.0)) / hypot(1, 0.05);
+            geometry, contact_angle = pi / 2, lipschitz = 1,
+        )
+        solver = CMDGFMProjectionSolver(
+            interface; density = (1000.0, 1.0), jump_inference,
+        )
+        workspace = CMDGFMProjectionWorkspace(solver)
+        velocity = (
+            FaceVelocity(mesh, (x, y, time, axis) -> sinpi(0.3x + 0.7y + axis)),
+            FaceVelocity(mesh, (x, y, time, axis) -> cospi(0.5x - 0.2axis * y)),
+        )
+        CMD._mark_inactive_phase_velocities!(velocity, interface)
+        assembled = CMD._assemble_cmdgfm_system!(solver, workspace, 0.01, velocity)
+        cut(face) = face > 0 && 0 < geometry.aperture[face] < 1
+        @test count(cut, assembled.mixed_faces) >= 8
+        @test any(assembled.stencils) do stencil
+            cut(stencil.gas_inference_face) || cut(stencil.liquid_inference_face)
+        end
+        np = length(assembled.pressure_indices)
+        nx = length(assembled.mixed_faces)
+        solution = [sinpi(0.37k) + cospi(0.011k^2) for k in 1:(np + nx)]
+        product = assembled.matrix * solution
+        pressure = CellField(mesh)
+        CMD._copy_projection_cell_solution!(
+            pressure, zip(assembled.pressure_indices, view(solution, 1:np)),
+        )
+        fill!(workspace.jump, 0.0)
+        workspace.jump[assembled.mixed_faces] .= view(solution, (np + 1):(np + nx))
+        gradients = (FaceVelocity(mesh), FaceVelocity(mesh))
+        cmdgfm_gradient!(
+            gradients, pressure, solver, workspace,
+            assembled.pressure_operator, assembled.data,
+        )
+        flux = CMD._cmdgfm_cell_flux!(
+            zeros(ncells(mesh)), assembled.data, interface, gradients,
+        )[assembled.pressure_indices]
+        rows = [CMD._cmdgfm_normal_velocity_row(gradients, s) for s in assembled.stencils]
+        @test maximum(abs, product[1:np] .- flux) <= 1.0e-13 * maximum(abs, flux)
+        @test maximum(abs, product[(np + 1):end] .- rows) <=
+            1.0e-13 * maximum(abs, rows)
+    end
 end
 
 @testset "CMDGFM dimensionless jump and residual defects" begin

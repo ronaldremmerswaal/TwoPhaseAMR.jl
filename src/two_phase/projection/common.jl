@@ -218,32 +218,23 @@ function _projection_face_data(
     )
 end
 
+"""Common pressure operator of the two-velocity projections: the one-velocity
+operator of the current fractions (coefficient `1/rho`, with a solid the
+cut-cell `A^2/rho`), without open pressure boundary faces."""
 function _projection_pressure_operator(
         solver; template = nothing,
         construction_cache = GradientConstructionCache(eltype(solver.interface)),
     )
     interface = solver.interface
-    isnothing(interface.geometry) &&
-        return PoissonOperator(
-        interface; density = solver.density,
-        template, construction_cache
-    )
-
-    # The two-velocity projection minimizes the correction in the phase
-    # kinetic norm of the open staggered dual volume. Its common pressure
-    # coefficient is A/rho; the one-velocity cut-cell coefficient A^2/rho
-    # is intentionally a different discretization.
+    density = solver.density
     geometry = interface.geometry
-    density = mixture_density(interface, solver.density, geometry)
-    coefficient = geometry.aperture ./ density
-    isnothing(template) || return _replace_face_coefficient(template, coefficient)
-    T = eltype(interface)
-    return EllipticOperator(
-        interface.mesh; reaction = 0, diffusion = 1,
-        face_coefficient = coefficient,
-        gradient_operator = GradientOperator(geometry; construction_cache),
-        volumes = _geometry_cell_volumes(geometry),
-        active_cells = geometry.active_cells, T,
+    isnothing(geometry) &&
+        return PoissonOperator(interface; density, template, construction_cache)
+    # The metric of GradientOperator(geometry) is scaled by V_f/V_f^open, so
+    # A^2/rho gives every face the kinetic mass rho V_f^open of its open
+    # staggered volume, the mass of the momentum transport.
+    return PoissonOperator(
+        interface, geometry; density, template, construction_cache,
     )
 end
 

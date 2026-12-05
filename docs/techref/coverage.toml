@@ -912,7 +912,9 @@ sources = [
   { file = "src/two_phase/projection/common.jl", symbol = "_projection_pressure_operator" }
 ]
 tests = [
-  { file = "test/indicator/geometry.jl", testset = "Cut-cell AMR forces retain balanced pressure cancellation" }
+  { file = "test/indicator/geometry.jl", testset = "Cut-cell AMR forces retain balanced pressure cancellation" },
+  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM balance needs the projection's force map (#76)" },
+  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM cut faces carry their open staggered mass" }
 ]
 [[claims]]
 label = "eq:forces:map"
@@ -1457,7 +1459,8 @@ sources = [
   { file = "src/two_phase/projection/cmdgfm_cache.jl", symbol = "_cmdgfm_cell_flux!" }
 ]
 tests = [
-  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM projection invariants" }
+  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM projection invariants" },
+  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM rows follow the pressure map on faces cut by solid and interface" }
 ]
 check = "cmdgfm_check"
 [[claims]]
@@ -1523,7 +1526,8 @@ sources = [
   { file = "src/two_phase/projection/cmdgfm_cache.jl", symbol = "_cmdgfm_append_gradient_row!" }
 ]
 tests = [
-  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM projection invariants" }
+  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM projection invariants" },
+  { file = "test/two_phase/two_velocity/projection/cmdgfm_projection.jl", testset = "CMDGFM rows follow the pressure map on faces cut by solid and interface" }
 ]
 check = "cmdgfm_check"
 [[claims]]

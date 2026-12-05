@@ -349,16 +349,19 @@ function hydrostatic_step(kind::Symbol, model; solid = :none, dt = 0.01)
     return two_maxabs(flow.velocity) / dt
 end
 
-# The pre-#76 increment: the same gravity jumps through the one-velocity map,
-# whose coefficient is (aperture)^2/rho instead of the projection's
-# aperture/rho. Projection only, as a counterfactual: on the composite mesh
-# with a solid the cut face at the level transition is coupled by the inverse
-# metric to faces that carry the jump, so CMDGFM cannot remove it (#76).
+# The same gravity jumps through the map of the former two-velocity
+# coefficient aperture/rho instead of the projection's (aperture)^2/rho.
+# Projection only, as a counterfactual: on the composite mesh with a solid
+# the cut face at the level transition is coupled by the inverse metric to
+# faces that carry the jump, so CMDGFM cannot remove it (#76).
 function hydrostatic_former_step(kind::Symbol; solid = :gas, dt = 0.01)
     field = gravity_fixture(kind; solid)
     geometry = field.geometry
     isnothing(geometry) && return 0.0
-    operator = PoissonOperator(field, geometry; density = FORCE_DENSITY)
+    operator = AMR._replace_face_coefficient(
+        PoissonOperator(field, geometry; density = FORCE_DENSITY),
+        geometry.aperture ./ mixture_density(field, FORCE_DENSITY, geometry),
+    )
     solver = CMDGFMProjectionSolver(field; density = FORCE_DENSITY)
     force = FaceVelocity(field.mesh)
     gravity!(
@@ -381,8 +384,8 @@ end
 
 # A drop with prescribed constant curvature: the CSF tension force, added to
 # both phase velocities and projected by CMDGFM. As in the two-velocity step
-# (_phase_force_substep!), the force uses the pressure map of the projection:
-# the coefficient a/rho with a solid, the one-velocity map without one.
+# (_phase_force_substep!), the force uses the pressure map of the projection,
+# whose coefficient is the one-velocity coefficient.
 function two_velocity_tension(
         kind::Symbol, projection::Symbol; dt = 0.01, formulation = CSF(),
     )
@@ -523,8 +526,9 @@ function force_outputs(write_output)
     @assert one_steps <= 1.0e-6
     # The two-velocity force stage uses the projection's pressure map (#76):
     # CMDGFM keeps the rest state with a solid in either phase, and the
-    # constant-curvature drop on the cut mesh, while the former one-velocity
-    # increment of the same jumps is not balanced on the composite mesh.
+    # constant-curvature drop on the cut mesh, while the increment of the
+    # same jumps through the map of the former coefficient a/rho is not
+    # balanced on the composite mesh.
     cmdgfm_solid = Dict(
         kind => maximum(steps[(kind, solid, :cmdgfm)] for solid in (:gas, :liquid))
             for kind in (:uniform, :amr)
