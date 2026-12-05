@@ -23,7 +23,8 @@ function lgpi_initial_condition(; scale = 20.0)
 end
 
 """
-    run_example(; scale=20, max_level=4, final_time=nothing, refinement_ymin=nothing,
+    run_example(; scale=20, max_level=4, fixed_level=min(1, max_level),
+                final_time=nothing, refinement_ymin=nothing, criteria=nothing,
                 velocity_model=TwoVelocityModel(),
                 numerics=NavierStokesOptions(advection=AdvectionOptions(scheme=MonotonizedCentral())),
                 start_studio=nothing, recorder_options=(;), kwargs...)
@@ -31,6 +32,11 @@ end
 Run the scaled large gas-pocket impact benchmark. The default end time is
 `1.2` gravity-wave periods. By default refinement indicators begin above the
 first coarse block boundary beyond the bathymetry top plus two coarse cells.
+The interface band is refined to `fixed_level` and the liquid vorticity up to
+`max_level`. `criteria` replaces these two criteria: it is called as
+`criteria(; interface, velocity, physics, ymin, fixed_level, max_level)` and
+returns a tuple of refinement criteria; `velocity` is the flow's velocity, the
+`(liquid, gas)` pair of the two-velocity model.
 The default two-velocity model uses frozen interface fluxes and CMDGFM
 projection. Momentum is advected with the monotonized-central limiter by
 default: Lax–Wendroff leaves visible dispersive noise in the vorticity of this
@@ -42,8 +48,10 @@ keywords are passed to [`FlowSimulation`](@ref). Returns the `flow`, the
 function run_example(;
         scale = 20.0,
         max_level = 4,
+        fixed_level = min(1, max_level),
         final_time = nothing,
         refinement_ymin = nothing,
+        criteria = nothing,
         velocity_model = TwoVelocityModel(),
         numerics = NavierStokesOptions(
             advection = AdvectionOptions(scheme = MonotonizedCentral()),
@@ -78,16 +86,25 @@ function run_example(;
         lipschitz = initial.interface_lipschitz,
         atol = 1.0e-8, maxdepth = 28,
     )
-    velocity = FaceVelocity(mesh)
-    fixed_level = min(1, max_level)
-    refinement = (
-        InterfaceRefinementIndicator(interface; level = fixed_level, ymin),
-        VorticityRefinementIndicator(
-            velocity; refine_tolerance = 0.25,
-            coarsen_tolerance = 0.25 / 3,
-            maximum_level = max_level, ymin,
-        ),
+    # Two velocities: create the (liquid, gas) pair here, so that criteria and
+    # the initial adaptation see both phases.
+    velocity = velocity_model isa TwoVelocityModel ?
+        (FaceVelocity(mesh), FaceVelocity(mesh)) : FaceVelocity(mesh)
+    liquid_velocity = velocity isa FaceVelocity ? velocity : velocity[1]
+    density = (1.0e3, 1.0)
+    physics = TwoPhase(
+        interface; density,
+        dynamic_viscosity = (1.0e-3, 1.75e-5),
+        surface_tension = 7.3e-2, gravity = (0.0, -9.81),
     )
+    refinement = isnothing(criteria) ? (
+            InterfaceRefinementIndicator(interface; level = fixed_level, ymin),
+            VorticityRefinementIndicator(
+                liquid_velocity; refine_tolerance = 0.25,
+                coarsen_tolerance = 0.25 / 3,
+                maximum_level = max_level, ymin,
+            ),
+        ) : criteria(; interface, velocity, physics, ymin, fixed_level, max_level)
     adaptation = AMRWorkspace(mesh, interface, geometry, velocity)
     for pass in 1:(max_level + 1)
         adapt!(adaptation, refinement; step = pass, force = true).changed ||
@@ -103,16 +120,12 @@ function run_example(;
             lipschitz = initial.interface_lipschitz,
             atol = 1.0e-8, maxdepth = 28,
         )
-        fill!(velocity.interior, 0)
-        fill!(velocity.boundary, 0)
+        for phase in (velocity isa FaceVelocity ? (velocity,) : velocity)
+            fill!(phase.interior, 0)
+            fill!(phase.boundary, 0)
+        end
     end
 
-    density = (1.0e3, 1.0)
-    physics = TwoPhase(
-        interface; density,
-        dynamic_viscosity = (1.0e-3, 1.75e-5),
-        surface_tension = 7.3e-2, gravity = (0.0, -9.81),
-    )
     flow_options = (;
         velocity, velocity_model, geometry, numerics, boundary = FreeSlip(),
         diagnostics = (
