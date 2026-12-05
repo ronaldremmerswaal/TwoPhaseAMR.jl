@@ -24,7 +24,7 @@ module Vortex
     include(joinpath(@__DIR__, "../../examples/03_vortex_reverse/vortex_reverse.jl"))
 end
 module Stokes
-    include(joinpath(@__DIR__, "../../examples/15_stokes3_wave/stokes3_wave.jl"))
+    include(joinpath(@__DIR__, "../../examples/16_stokes3_wave/stokes3_wave.jl"))
 end
 module Cylinder
     include(joinpath(@__DIR__, "../../examples/06_cylinder_flow/cylinder_flow.jl"))

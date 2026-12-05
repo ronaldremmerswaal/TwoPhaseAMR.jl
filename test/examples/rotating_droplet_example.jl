@@ -1,6 +1,6 @@
 using Test, TwoPhaseAMR
 
-include(joinpath(@__DIR__, "..", "..", "examples", "17_rotating_droplet", "circular_kh.jl"))
+include(joinpath(@__DIR__, "..", "..", "examples", "14_rotating_droplet", "circular_kh.jl"))
 
 @testset "Circular vortex sheet: pressure balance and limiting cases" begin
     R, U, σ = 0.7, 1.3, 0.04

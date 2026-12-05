@@ -1,4 +1,4 @@
-# 17 – Rotating droplet
+# 14 – Rotating droplet
 
 A rotating liquid disk can lose its circular shape even when the exterior is at rest. The short verification runs measure how fast an azimuthal wave grows. The gallery movie follows a more rapidly deforming disk beyond the range of linear theory, until its arms shed droplets.
 
@@ -21,14 +21,14 @@ A rotating liquid disk can lose its circular shape even when the exterior is at 
 From the repository root:
 
 ```sh
-julia --project=examples examples/17_rotating_droplet/rotating_droplet.jl
+julia --project=examples examples/14_rotating_droplet/rotating_droplet.jl
 julia --project=examples examples/make_all_figures.jl --only 17
 ```
 
 Append `--studio` to the first command for live viewing. In Julia:
 
 ```julia
-include("examples/17_rotating_droplet/rotating_droplet.jl")
+include("examples/14_rotating_droplet/rotating_droplet.jl")
 run = run_example(mode=4, cells_per_radius=16)
 h = diagnostic_history(run.flow, :amplitude)
 (fitted_growth(h; from=0.15), imag(run.frequency))  # measured and theoretical, respectively
@@ -50,7 +50,7 @@ There is a measurable separation, not just a rolled-up interface. Connecting eve
 **Movie cost:** 240 s for advancing, recording and detecting separation (Julia 1.13.4, three Julia threads, one BLAS thread, excluding setup and rendering); liquid-area change $6.7\times10^{-6}R^2$. The 510×430 GIF is 1,608,203 bytes: 81 keyframes at requested spacing `0.075 R/U`, played at 12 fps, with actual completed-step times in the titles. The gallery command above rebuilds both studies. To regenerate only the nonlinear GIF and annotated still:
 
 ```sh
-julia --project=examples -e 'include("examples/17_rotating_droplet/make_figures.jl"); render_breakup("examples/17_rotating_droplet/assets", record_breakup())'
+julia --project=examples -e 'include("examples/14_rotating_droplet/make_figures.jl"); render_breakup("examples/14_rotating_droplet/assets", record_breakup())'
 ```
 
 ## Circular dispersion relation

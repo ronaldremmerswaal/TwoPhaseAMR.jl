@@ -23,10 +23,10 @@ Poisson projection is case T7 of the two-velocity verification suite
 | 11 | [Rising bubble](11_rising_bubble/) | Hysing et al. benchmark, cases 1 and 2 | One velocity | Level 4, T=3; case 1 114.59 s, case 2 70.22 s, after level-3 runs in the same process |
 | 12 | [Rayleigh–Taylor instability](12_rayleigh_taylor/) | Single-mode growth and multimode mixing with a dye | One velocity | Level 5 multimode, T=4; 1363 steps, 1676.9 s |
 | 13 | [Interfacial instability](13_interfacial_instability/) | Kelvin–Helmholtz and Rayleigh–Taylor growth | Two velocity | Level 4, until doubled amplitude; 70.39 s, one velocity 25.18 s |
-| 14 | [Taylor–Culick retraction](14_taylor_culick/) | Capillary retraction of a planar sheet | Two velocity | Level 3, T=12; 851 steps, 71.9 s |
-| 15 | [Stokes wave](15_stokes3_wave/) | Nonlinear free-surface wave | One velocity | Level 5, one period; unmeasured |
-| 16 | [Large gas-pocket impact](16_lgpi/) | Gravity wave over bathymetry | Two velocity | Level 4, 1.2 gravity periods; unmeasured (gallery level-3 setup and simulation 2710.5 s) |
-| 17 | [Rotating droplet](17_rotating_droplet/) | Circular Kelvin–Helmholtz and centrifugal instability | Two velocity, no drag | 16 cells per radius, T=0.65; 39 steps |
+| 14 | [Rotating droplet](14_rotating_droplet/) | Circular Kelvin–Helmholtz and centrifugal instability | Two velocity, no drag | 16 cells per radius, T=0.65; 39 steps |
+| 15 | [Taylor–Culick retraction](15_taylor_culick/) | Capillary retraction of a planar sheet | Two velocity | Level 3, T=12; 851 steps, 71.9 s |
+| 16 | [Stokes wave](16_stokes3_wave/) | Nonlinear free-surface wave | One velocity | Level 5, one period; unmeasured |
+| 17 | [Large gas-pocket impact](17_lgpi/) | Gravity wave over bathymetry | Two velocity | Level 4, 1.2 gravity periods; unmeasured (gallery level-3 setup and simulation 2710.5 s) |
 
 Warm timings are second calls in one process; first-call compilation is
 additional. See each page for docs-size runs and validation details.
