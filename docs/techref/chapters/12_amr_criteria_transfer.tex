@@ -233,7 +233,8 @@ default $\tfrac13$ keeps a margin.
 \apitype{CurvatureRefinementIndicator}\code{(interface; cells_per_radius=8, coarsen_ratio=1/3)}
 with the common keywords; \srcsym{src/mesh/adaptivity/phase_criteria.jl}{refinement_labels!}~\cref{eq:amr:curvature},
 contact-line cells \srcsym{src/mesh/adaptivity/phase_criteria.jl}{_wetted_cut_cell},
-validity and filament test
+cell estimate \srcsym{src/mesh/adaptivity/phase_criteria.jl}{_curvature_cell_error}
+(shared with the instability criterion), validity and filament test
 \srcsym{src/interface/height_functions.jl}{_lhf_refinement_status}, stencil
 values \srcsym{src/interface/height_functions.jl}{_fill_height_values!}. Tests:
 \testsym{test/indicator/phase/height_functions.jl}{Curvature AMR detects invalid heights and filaments},
@@ -302,6 +303,154 @@ as the \apitype{Vorticity} of the visualisation. Test:
 \testsym{test/mesh/adaptivity.jl}{vorticity refinement indicator}.
 \end{implnote}
 
+\subsection{Instability}\label{sec:amr:instability}
+\apitype{InstabilityRefinementIndicator} resolves the most unstable wavelength
+of the interface. It considers the open interface cells, $\openfrac{c}>0$ and
+$0<\condfrac{\liq}{c}<1$, whose interface is resolved in the sense of the
+curvature criterion with $\cellsperradius$ cells per radius: $c$ is not
+unresolved in~\cref{eq:amr:curvature} and
+$\cellsperradius\,\cellmax{c}\abs{\curv_c}\le1$. Unresolved interfaces, such
+as sub-cell drops, are left to that criterion. Each considered cell is a
+planar vortex sheet with the unit normal $\inormal_c$ of its PLIC plane in
+physical coordinates (from liquid to gas), the tangential velocity jump
+$\sheetjump_c=(\cellvelo{c}^{\gas}-\cellvelo{c}^{\liq})\cdot\itangent_c$ of the
+cell velocities~\cref{eq:amr:centred} of the two phases ($\itangent_c$ is
+$\inormal_c$ turned by $\pi/2$) and the normal gravity
+$g_c=\gravacc\cdot\inormal_c$. Linearised potential flow gives a mode of
+wavenumber $k$ the growth rate $\growthrate_c(k)$~\thesis{(7.79)}, and the
+criterion resolves the fastest mode with $\cellsperwave$ cells:
+\begin{equation}\label{eq:amr:instability}
+  \begin{gathered}
+  D_c(k)=a k^3-b_c k^2+q_c k,\quad
+  a=\surftens(\dens^{\liq}+\dens^{\gas}),\quad
+  b_c=\dens^{\liq}\dens^{\gas}\sheetjump_c^2,\quad
+  q_c=g_c\roundpar{(\dens^{\gas})^2-(\dens^{\liq})^2},\\
+  \growthrate_c(k)=\frac{\sqrt{\max(0,-D_c(k))}}{\dens^{\liq}+\dens^{\gas}},\qquad
+  \lambdamost_c=\frac{2\pi}{k_c},\quad
+  k_c=\frac{b_c+\sqrt{b_c^2-3aq_c}}{3a},\\
+  \cellerror{c}=\begin{cases}
+    \cellsperwave\,\cellmax{c}/\lambdamost_c, & c\ \text{active},\\
+    0, & \text{otherwise},
+  \end{cases}\\
+  c\ \text{active}\iff
+  \roundpar{q_c<0\ \text{or}\ b_c^2\ge3aq_c}
+  \ \text{and}\ k_c>0
+  \ \text{and}\ \growthrate_c(k_c)\ge\growthrate_{\min}
+  \ \text{and}\ \abs{\curv_c}\lambdamost_c\le2\pi,
+  \end{gathered}
+\end{equation}
+and labels the block by~\cref{eq:amr:error-labels} with $\tolrefine=1$ and
+$\tolcoarsen=\coarsenratio$, $0<2\coarsenratio<1$. The first two conditions
+make $\lambdamost_c$ finite. The larger root $k_c$ of $D_c'$ minimises $D_c$
+locally wherever modes grow and hence maximises $\growthrate_c$. For
+$\sheetjump_c=0$ and $q_c<0$, $\lambdamost_c$ is the Rayleigh--Taylor wavelength;
+for $q_c=0$ and nonzero jump it is the Kelvin--Helmholtz one,
+$3\pi\surftens(\dens^{\liq}+\dens^{\gas})/(\dens^{\liq}\dens^{\gas}\sheetjump_c^2)$,
+so that~\cref{eq:amr:instability} is the thesis'
+$\lambdamost$~\thesis{(8.18), (8.19)}, which is real under the same
+condition. The last condition keeps the planar estimate to interfaces that
+are flat on the scale of the wave: a drop or bubble smaller than the wave
+does not carry it.
+
+\emph{Activation.} Modes grow only in an unstable band, $D_c(k)<0$ for some
+$k>0$, which exists if $q_c<0$ (heavy fluid on top, Rayleigh--Taylor) or
+$b_c^2>4aq_c$. Against stabilising gravity, the band opens at the positive
+double root $k_c$ of $D_c(k)$ with zero growth rate. The growth rate
+$\growthrate_c(k_c)$ then rises like the square root of the jump's excess
+over the onset. The criterion switches on earlier, at $b_c^2=3aq_c$:
+$(3/4)^{1/4}\approx0.93$ times the critical jump (water and air: $6.81$\,m/s
+instead of $7.32$\,m/s), where $\lambdamost_c$ is $\sqrt3$ times the onset
+wavelength $2\pi\sqrt{\surftens/(\abs{g_c}(\dens^{\liq}-\dens^{\gas}))}$, at
+most one level coarser. The mesh follows the request one level per regrid
+(\cref{sec:amr:regrid}). For $q_c\ge0$ the condition $D_c'(k_c)=0$ gives
+$-D_c(k_c)\le b_ck_c^2/3$, so that
+$\growthrate_c(k_c)\le2\pi\abs{\sheetjump_c}\sqrt{\dens^{\liq}\dens^{\gas}/3}/((\dens^{\liq}+\dens^{\gas})\lambdamost_c)$;
+with the cell width $\lambdamost_c/\cellsperwave$ and a time step limited by
+the Courant number $C$ of the larger phase speed, at least
+$\abs{\sheetjump_c}/2$, a regrid every $n$ steps lets the resolved mode grow
+by at most $4\pi nC\sqrt{\dens^{\liq}\dens^{\gas}/3}/(\cellsperwave(\dens^{\liq}+\dens^{\gas}))$
+e-folds between regrids: $0.06$ for water and air with $n=5$, $C=0.45$ and
+$\cellsperwave=8$, but $0.9$ for a density ratio of~$3$, where a shorter
+\code{update_interval} keeps the mesh in step. A positive floor $\growthrate_{\min}=G/T$ ignores
+parts of the interface whose fastest mode cannot e-fold $G$ times within a
+horizon $T$, such as the remaining time to an impact; it delays the
+activation past the onset, where modes already grow (water and air:
+$\growthrate_c(k_c)=18\,\mathrm{s}^{-1}$ at $2\,\%$ above the critical jump).
+The activation has no hysteresis, since below $b_c^2=3aq_c$ no wavelength is
+left to resolve: a block released by a jump that falls back below it coarsens
+once the mesh's \code{coarsen_delay} has passed (\cref{sec:mesh:regrid}). The
+gravity is the static one; an accelerating interface feels $\gravacc$ minus
+its acceleration, so the Rayleigh--Taylor part overestimates the instability
+of a falling jet.
+
+\emph{Uniform level.} With \code{uniform_level}, connect each block with an
+active cell to the blocks holding a considered interface cell within distance
+$d$ (\code{uniform_distance}) of it. The distance is between the closed block
+rectangles, including periodic images. Each connected group is a patch $P$.
+With $\lambdamost_P$ the smallest wavelength of the active cells of $P$,
+$\bar h_{\lev}=\max_k\meshwidth{\lev}{k}$ the largest cell width of level
+$\lev$ and $\lev_P$ the finest current level in $P$, every block of the patch
+moves to
+\begin{equation}\label{eq:amr:instability-patch}
+  \begin{aligned}
+  \lev^{*}_P&=\min\curlypar{\levmax,\max\curlypar{\levmin,
+    \min\curlypar{\lev_{\mathrm{k}},\max\curlypar{\lev_{\mathrm{r}},\lev_P}}}},\\
+  \lev_{\mathrm{r}}&=\min\set{\lev\ge0}{\cellsperwave\bar h_{\lev}\le\lambdamost_P},\\
+  \lev_{\mathrm{k}}&=\max\curlypar{\lev_{\mathrm{r}},\max\set{\lev\ge0}{\cellsperwave\bar h_{\lev}\ge\coarsenratio\lambdamost_P}},
+  \end{aligned}
+\end{equation}
+and the other blocks are labelled as without an active cell. The levels are
+capped at the mesh's $\level$. The thresholds are those of
+\cref{eq:amr:instability}, and a patch keeps its finest level while that
+level lies within them. Level transitions thus leave the unstable part of the
+interface.
+
+\begin{deviation}{Instability refinement}\label{dev:amr:instability}
+The thesis' $\lambdamost$-AMR (criterion~4) keeps
+$\tolcoarsen^{\lambdamost}\le\max_{c}h_c/\lambdamost\le\tolrefine^{\lambdamost}$
+in blocks that contain the interface, with $\lambdamost$ of~\thesis{(8.18)}
+evaluated with the local jump $\jump{u_\tau}$; its level cap was chosen for
+eight cells per wavelength at the largest expected jump. Because transitions
+placed at critical locations perturbed the solution, all interface blocks
+near the wave tip, located with a low-resolution run, took the level of the
+smallest $\lambdamost$ near the tip~\thesis{\S8.3.2}. The code also switches on
+where $\lambdamost$ becomes real, but considers only interface cells that the
+curvature criterion counts as resolved, adds the flatness condition and the
+growth-rate floor, uses the cell-centred phase velocities and the largest
+cell width, and replaces the box at the tip by the patches
+of~\cref{eq:amr:instability-patch}, which need no tip position. The defaults
+$\cellsperwave=8$ and $\coarsenratio=\tfrac13$ correspond to
+$\tolrefine^{\lambdamost}=\tfrac18$ and $\tolcoarsen^{\lambdamost}=\tfrac1{24}$.
+\end{deviation}
+
+\begin{implnote}
+\apitype{InstabilityRefinementIndicator}\code{(interface, velocity; density, surface_tension, gravity, cells_per_wavelength=8, coarsen_ratio=1/3, cells_per_radius=8, minimum_growth_rate=0, uniform_level=false, uniform_distance=0)}
+or \code{(physics, velocity; ...)} with the common keywords; the velocity is
+the phase pair or one phase of a pair registered in the AMR workspace
+(\srcsym{src/mesh/adaptivity/instability_criteria.jl}{_adaptive_refinement_labels!}).
+Resolution test \srcsym{src/mesh/adaptivity/phase_criteria.jl}{_curvature_cell_error},
+shared with \apitype{CurvatureRefinementIndicator}; sheet
+\srcsym{src/mesh/adaptivity/instability_criteria.jl}{_physical_normal} and
+\srcsym{src/mesh/adaptivity/instability_criteria.jl}{_vortex_sheet};
+dispersion relation
+\srcsym{src/mesh/adaptivity/instability_criteria.jl}{_interfacial_instability};
+activity \srcsym{src/mesh/adaptivity/instability_criteria.jl}{_instability_requested};
+cell values \srcsym{src/mesh/adaptivity/instability_criteria.jl}{_instability_cell_values!},
+labels \srcsym{src/mesh/adaptivity/instability_criteria.jl}{_instability_block_labels!}
+and \srcsym{src/mesh/adaptivity/instability_criteria.jl}{_uniform_instability_labels!}
+with \srcsym{src/mesh/adaptivity/instability_criteria.jl}{_instability_level_band}. Tests:
+\testsym{test/indicator/phase/instability.jl}{Planar interfacial instability: most unstable wavelength and growth rate},
+\testsym{test/indicator/phase/instability.jl}{Instability refinement resolves the most unstable wavelength},
+\testsym{test/indicator/phase/instability.jl}{Instability estimate on a tilted interface with anisotropic cells},
+\testsym{test/indicator/phase/instability.jl}{Instability refinement leaves stable interfaces alone},
+\testsym{test/indicator/phase/instability.jl}{Instability refinement switches on before the unstable band opens},
+\testsym{test/indicator/phase/instability.jl}{Instability refinement keeps its minimum level},
+\testsym{test/indicator/phase/instability.jl}{Instability refinement ignores drops smaller than the unstable wave},
+\testsym{test/indicator/phase/instability.jl}{Instability refinement leaves unresolved interfaces to the curvature criterion},
+\testsym{test/indicator/phase/instability.jl}{Uniform instability level over a patch} and
+\testsym{test/indicator/phase/instability.jl}{Instability indicator finds the phase pair of the AMR workspace}.
+\end{implnote}
+
 \subsection{Interpolation error}\label{sec:amr:interpolation}
 \apitype{InterpolationErrorIndicator} fills the halo of a cell field with its
 boundary rule (\cref{sec:mesh:halo}) and compares every owned value with the
@@ -338,13 +487,6 @@ with the common keywords; \srcsym{src/mesh/adaptivity/indicators.jl}{refinement_
 indicator's boundary rule. Test:
 \testsym{test/mesh/adaptivity.jl}{interpolation-error refinement indicators}.
 \end{implnote}
-
-\begin{deviation}{Instability refinement}\label{dev:amr:instability}
-The thesis' $\lambda^{*}$-AMR (criterion~4) refines interface blocks so that
-the most unstable wavelength of the local Kelvin--Helmholtz and
-Rayleigh--Taylor instability is resolved~\thesis{\S8.3.2}. It is not
-implemented.
-\end{deviation}
 
 \section{The regrid}\label{sec:amr:regrid}
 \subsection{Marking, balancing and rebuilding}\label{sec:amr:marking}

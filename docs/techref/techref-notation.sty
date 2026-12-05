@@ -881,7 +881,7 @@
   {\code{maximum_error}, \code{error}}{new}
 \DefineNotation[1]{\cellerror}{e_{#1}}{\cellerror{c}}
   {Cell estimate of an error-based indicator
-   (\cref{eq:amr:curvature,eq:amr:vorticity,eq:amr:interpolation})}{}{new}
+   (\cref{eq:amr:curvature,eq:amr:vorticity,eq:amr:instability,eq:amr:interpolation})}{}{new}
 \DefineNotation{\tolrefine}{\varepsilon_{\mathrm{r}}}{\tolrefine,\ \tolcoarsen}
   {Refinement and coarsening thresholds, $0\le\tolcoarsen<\tolrefine$}
   {\code{E_refine}, \code{refine_tolerance}}{\S2.5}
@@ -900,9 +900,20 @@
 \DefineNotation[1]{\blockring}{#1^{+}}{\blockring{\blk}}
   {Cells of $\blk$ with $\ringwidth$ rings of its halo slots (\cref{eq:amr:band})}{}{new}
 \DefineNotation{\cellsperradius}{N_{\curv}}{\cellsperradius}
-  {Cells per radius of the curvature criterion}{\code{cells_per_radius}}{new}
+  {Cells per radius of the curvature criterion and of the resolution test of the instability criterion}{\code{cells_per_radius}}{new}
 \DefineNotation{\coarsenratio}{q_{\curv}}{\coarsenratio}
-  {Coarsening ratio of the curvature criterion, $0<2\coarsenratio<1$}{\code{coarsen_ratio}}{new}
+  {Coarsening ratio of the curvature and instability criteria, $0<2\coarsenratio<1$}{\code{coarsen_ratio}}{new}
+\DefineNotation{\cellsperwave}{N_{\lambda}}{\cellsperwave}
+  {Cells per most unstable wavelength of the instability criterion}{\code{cells_per_wavelength}}{\S8.3.2}
+\DefineNotation{\lambdamost}{{\lambda_{\star}}}{\lambdamost_c}
+  {Most unstable wavelength of the vortex sheet of a cell (\cref{eq:amr:instability})}
+  {\code{_interfacial_instability}}{(8.18)}
+\DefineNotation{\growthrate}{s}{\growthrate_c(k)}
+  {Linear growth rate of a sheet mode of wavenumber $k$ (\cref{eq:amr:instability})}
+  {\code{growth_rate}}{(7.79)}
+\DefineNotation{\sheetjump}{U}{\sheetjump_c}
+  {Tangential phase-velocity jump of an interface cell (\cref{eq:amr:instability})}
+  {\code{jump}}{\S8.3.2}
 \DefineNotation{\vorticity}{\omega}{\vorticity_c}
   {Vorticity estimate of a cell (\cref{eq:amr:vorticity})}{\code{_vorticity_values!}}{\S2.5}
 \DefineNotation[1]{\cellvelo}{\hat{\+u}_{#1}}{\cellvelo{c}}

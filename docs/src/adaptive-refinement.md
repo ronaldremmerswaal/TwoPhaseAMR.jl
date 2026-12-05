@@ -35,7 +35,8 @@ refinement or keep request, so the other active criteria retain control and the
 mesh may coarsen normally.
 
 Error-based criteria (`InterpolationErrorIndicator`,
-`CurvatureRefinementIndicator`, and `VorticityRefinementIndicator`) have
+`CurvatureRefinementIndicator`, `VorticityRefinementIndicator`, and
+`InstabilityRefinementIndicator`) have
 independent `minimum_level` and `maximum_level` bounds. The fixed-band criteria
 `InterfaceRefinementIndicator` and `GeometryRefinementIndicator` instead have
 one exact target `level`: blocks near the phase interface or embedded solid
@@ -90,6 +91,38 @@ line refine without the refine/coarsen cycle that made it unresolved (#148).
 The interface band tests the same conditional fractions, so a wetted solid
 boundary away from a liquid–gas interface no longer refines it: only a
 genuine interface within reach of the block's halo ring does (#119).
+
+[`InstabilityRefinementIndicator`](@ref) applies the thesis' λ_most criterion to
+two-velocity flow. It uses the PLIC normal, the tangential jump of the phase
+velocities and the normal component of gravity to estimate a local planar
+vortex sheet's fastest-growing wavelength, `λ_most`. The target is at least
+`cells_per_wavelength` cells (default 8) across that wavelength. It requests
+coarsening when the largest value of `cells_per_wavelength * max(dx, dy) / λ_most`
+in a block falls below `coarsen_ratio` (default 1/3).
+
+Use the same `cells_per_radius` (default 8) as in
+`CurvatureRefinementIndicator`: the instability criterion skips cells that
+the curvature criterion counts as unresolved. It also skips waves longer than
+the local circumference, `2π/|κ|`. By default, a cell can trigger refinement as
+soon as `λ_most` exists. With stabilising gravity this happens at 0.93 times the
+jump at which waves start to grow (water and air: 6.8 instead of 7.3 m/s).
+A positive `minimum_growth_rate` delays activation until that rate is reached.
+If the mesh does not have enough time to reach the target, reduce the mesh's
+`update_interval`: it can refine only one level per regrid.
+
+With `uniform_level = true`, each group of active blocks and their nearby
+resolved interface blocks requests one common level. `uniform_distance`
+controls the reach of a patch (default 0, so neighbouring blocks must touch).
+
+```julia
+criteria = (
+    CurvatureRefinementIndicator(interface),
+    InstabilityRefinementIndicator(physics, (liquid, gas); uniform_level = true),
+)
+```
+
+Pass the `(liquid, gas)` velocity pair, or one of its phase velocities when
+`FlowSimulation` registers the pair in its AMR workspace.
 
 Every built-in indicator also accepts `xmin`, `xmax`, `ymin`, and `ymax`,
 defaulting to an unbounded region. A block participates when its closed
