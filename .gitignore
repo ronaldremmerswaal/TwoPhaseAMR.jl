@@ -19,6 +19,8 @@
 /research/
 # Results of benchmark/two_velocity/run.jl (the baseline is committed).
 /benchmark/two_velocity/output/
+# Results of benchmark/viscous_kh/run.jl.
+/benchmark/viscous_kh/output/
 
 # Generated technical reference and its local Documenter copy.
 /docs/techref/*.aux
