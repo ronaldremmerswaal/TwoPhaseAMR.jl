@@ -138,6 +138,23 @@ request that makes it. `--update-docs` rewrites the generated tables of the
 documentation page. `TWO_VELOCITY_PERTURB=1` loosens the projection
 tolerance from `1e-8` to `1e-3` to exercise the failure path.
 
+## Viscous Kelvin–Helmholtz
+
+`viscous_kh/` runs the one-velocity model and the two-velocity model (CMDGFM
+with and without `InterphaseDrag()`) on four viscous shear layers, from
+unresolved (δ ≪ h) to resolved, against a two-fluid Orr–Sommerfeld
+initial-value reference, each at three positions of the interface between grid
+lines, and writes `viscous_kh/output/results.toml` and `results.md`:
+
+```sh
+julia --project=benchmark -t 12 benchmark/viscous_kh/run.jl --verify
+```
+
+verifies the reference solver against published eigenvalues and runs the
+default cases (λ/h = 16, 32, 64, three grid positions, 108 runs) in about
+5 minutes with 12 threads. The cases, options and measures are in
+`viscous_kh/README.md`, the results in `viscous_kh/REPORT.md`.
+
 ## Latency breakdown
 
 Fresh-process probe of where the first run of an example spends its time:
