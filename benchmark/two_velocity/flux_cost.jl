@@ -13,7 +13,8 @@ module FluxCost
         velocity = ntuple(2) do p
             (x, y, t, d) -> (0.6, -0.4)[d] + (p == 1 ? 1 : -1) * 0.001sinpi(2x + 2y + d / 3)
         end
-        numerics = NavierStokesOptions(advection = AdvectionOptions(scheme = MonotonizedCentral()))
+        numerics = method isa TwoPhaseAMR.AbstractApertureProjection ? NavierStokesOptions() :
+            NavierStokesOptions(advection = AdvectionOptions(scheme = MonotonizedCentral()))
         flow = FlowSimulation(mesh, physics; velocity, numerics, velocity_model = TwoVelocityModel(method))
         @assert project!(flow; tolerance = 1.0e-11).converged
         return flow

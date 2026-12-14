@@ -33,7 +33,7 @@ end
     run_example(; forcing_amplitude=0.002, forcing_frequency=5.29,
                 initial_amplitude=0, baffle_height=0, baffle_thickness=0.01,
                 max_level=2, final_time=10, velocity_model=OneVelocityModel(),
-                numerics=NavierStokesOptions(advection=AdvectionOptions(scheme=MonotonizedCentral())),
+                numerics=nothing,
                 start_studio=nothing, recorder_options=(;), kwargs...)
 
 Run water sloshing in a closed 1 m × 1 m tank, 0.5 m deep, in SI units. The
@@ -48,7 +48,8 @@ mode `cos(πx)` to the initial surface for free sloshing. A positive
 solid. Momentum is advected with the monotonized-central limiter by default:
 water and air in a 1 m tank are nearly inviscid on these meshes, and
 Lax–Wendroff leaves dispersive grid-scale noise in the vorticity along the
-surface and behind the baffle. Pass `start_studio=studio` after loading
+surface and behind the baffle. The aperture models use their own centred
+Reynolds transport. Pass `start_studio=studio` after loading
 TwoPhaseAMRStudio to follow the run live. `recorder_options` overrides the
 recording schedule; other keywords are passed to [`FlowSimulation`](@ref).
 """
@@ -61,13 +62,15 @@ function run_example(;
         max_level = 2,
         final_time = 10.0,
         velocity_model = OneVelocityModel(),
-        numerics = NavierStokesOptions(
-            advection = AdvectionOptions(scheme = MonotonizedCentral()),
-        ),
+        numerics = nothing,
         start_studio = nothing,
         recorder_options = (;),
         kwargs...,
     )
+    if isnothing(numerics)
+        aperture = velocity_model isa TwoVelocityModel && velocity_model.pressure_projection isa TwoPhaseAMR.AbstractApertureProjection
+        numerics = aperture ? NavierStokesOptions() : NavierStokesOptions(advection = AdvectionOptions(scheme = MonotonizedCentral()))
+    end
     tank = sloshing_tank(; baffle_height, baffle_thickness)
     L, depth = tank.length, tank.depth
     k = pi / L

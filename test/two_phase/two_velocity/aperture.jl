@@ -533,6 +533,42 @@ function folded_film(film)
     return
 end
 
+@testset "Aperture momentum interpolation is not selectable" begin
+    mesh = BlockTreeMesh(; block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.5, y - 0.5) - 0.25; lipschitz = 1)
+    density, dynamic_viscosity = (1.0, 0.1), (0.0, 0.0)
+    physics = TwoPhase(field; density, dynamic_viscosity)
+    for method in (FluxMimeticProjection(), GeometricMimeticProjection())
+        model = TwoVelocityModel(method)
+        for advection in (
+                AdvectionOptions(; scheme = LaxWendroff()),
+                AdvectionOptions(; scheme = Upwind()),
+                AdvectionOptions(; amr_interface_scheme = MonotonizedCentral()),
+                AdvectionOptions(Centred(), Minmod()),
+            )
+            numerics = NavierStokesOptions(; advection)
+            @test_throws ArgumentError FlowSimulation(mesh, physics; velocity_model = model, numerics)
+        end
+        for kwargs in ((; scheme = LaxWendroff()), (; amr_interface_scheme = VanLeer()))
+            @test_throws ArgumentError NavierStokesSystem(
+                mesh; interface = field, density, dynamic_viscosity, two_velocity_projection = method, kwargs...
+            )
+        end
+        flow = FlowSimulation(mesh, physics; velocity_model = model)
+        result = simulate!(flow, 0.0)
+        summary = sprint(io -> print_simulation_summary(io, flow, result))
+        @test occursin("centred Reynolds", summary)
+        @test !occursin("LaxWendroff", summary)
+    end
+    for method in (CMDGFMProjection(), MimeticProjection())
+        system = NavierStokesSystem(
+            mesh; interface = field, density, dynamic_viscosity, two_velocity_projection = method,
+            scheme = LaxWendroff(), amr_interface_scheme = Minmod(),
+        )
+        @test system.options.advection.amr_interface_scheme isa Minmod
+    end
+end
+
 @testset "Aperture Reynolds transport" begin
     for method in (FluxMimeticProjection(), GeometricMimeticProjection())
         @testset "$(typeof(method))" begin

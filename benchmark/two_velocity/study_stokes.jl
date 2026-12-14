@@ -75,8 +75,7 @@ module StudyStokes
             (u, FaceVelocity(mesh))
         end
         flow = FlowSimulation(
-            mesh, physics; velocity, velocity_model, adaptivity, boundary = FreeSlip(),
-            numerics = NavierStokesOptions(advection = AdvectionOptions(; scheme = LaxWendroff()))
+            mesh, physics; velocity, velocity_model, adaptivity, boundary = FreeSlip()
         )
         projection = project!(flow; SOLVE...)
         projection.converged || error("$method n=$n initial projection: $projection")

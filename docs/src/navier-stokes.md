@@ -26,8 +26,14 @@ has poor mixed-level accuracy. `amr_interface_scheme` can still be overridden
 with any compatible non-Upwind scheme.
 
 For two-phase flow, directionally split Weymouth--Yue interface advection first
-computes the liquid and gas volumes crossing every centred face. The momentum
-stage interpolates those same volume fluxes to staggered control volumes and
+computes the liquid and gas volumes crossing every centred face. The
+[aperture models](two-velocity-verification.md#Experimental-aperture-methods)
+use those fluxes in a linearly implicit, centred Reynolds momentum update.
+They reject explicit `scheme` and `amr_interface_scheme` settings, including
+an explicit `LaxWendroff()`. Leave `AdvectionOptions()` at its defaults.
+
+For staggered momentum transport the solver instead interpolates those
+volume fluxes to staggered control volumes and
 advects the two intrinsic phase velocities with CTU upwinding near the
 interface. Only intrinsic velocity is stored. Compatible phase scalars follow
 the same construction, so a scalar equal to one in either phase is recovered

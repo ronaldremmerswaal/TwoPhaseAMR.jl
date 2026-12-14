@@ -59,6 +59,9 @@ physical pressure-gradient model. The default `CMDGFMProjection()` uses
 the nonsymmetric conservative multidimensional ghost-fluid system. See
 [`MimeticProjection`](@ref), [`FluxMimeticProjection`](@ref) and
 [`GeometricMimeticProjection`](@ref) for metric-based alternatives.
+The two aperture projections use centred Reynolds momentum transport
+instead of step 1's staggered interpolants. Omit `scheme` and
+`amr_interface_scheme` for either aperture projection.
 `two_velocity_drag` is the viscous coupling of the two phase velocities
 across the interface, [`InterphaseDrag`](@ref) by default or `nothing`.
 """
@@ -136,8 +139,8 @@ end
 
 function NavierStokesSystem(
         mesh::M; density, dynamic_viscosity,
-        boundary = NoSlip(), scheme = LaxWendroff(),
-        amr_interface_scheme = default_amr_interface_scheme(scheme),
+        boundary = NoSlip(), scheme = _DefaultAdvection(),
+        amr_interface_scheme = _DefaultAdvection(),
         multigrid::MultigridOptions = MultigridOptions(),
         coarse_size = multigrid.coarse_size,
         pre_sweeps = multigrid.pre_sweeps, post_sweeps = multigrid.post_sweeps,
@@ -212,6 +215,12 @@ function NavierStokesSystem(
     two_velocity_projection isa Union{MimeticProjection, AbstractApertureProjection} &&
         _reject_mimetic_pressure_options(options.pressure)
     if two_velocity_projection isa AbstractApertureProjection
+        options.advection.specified && throw(
+            ArgumentError(
+                "$(nameof(typeof(two_velocity_projection))) uses centred Reynolds momentum transport; " *
+                    "omit scheme and amr_interface_scheme (including in AdvectionOptions)",
+            ),
+        )
         if two_velocity_projection isa GeometricMimeticProjection && !isempty(adaptivity.criteria)
             throw(ArgumentError("GeometricMimeticProjection requires a fixed mesh"))
         end

@@ -74,8 +74,10 @@ Surface-tension force selection applies to either velocity model. A liquid/gas
 velocity tuple is rejected by `OneVelocityModel` instead of silently changing
 the formulation.
 The experimental [aperture methods](two-velocity-verification.md#Experimental-aperture-methods)
-select momentum transport as well as pressure projection. Neither changes
-the curvature method selected on the interface.
+select momentum transport as well as pressure projection. Omit `scheme`
+and `amr_interface_scheme` for both: even an explicit `LaxWendroff()` is
+rejected because these models use centred Reynolds transport. Neither
+changes the curvature method selected on the interface.
 
 A nonnegative number is shorthand for the default conservative ghost-fluid
 choice: `surface_tension=0.05` is equivalent to
@@ -170,6 +172,21 @@ Advanced users can work directly with:
 - scalar and staggered elliptic operators;
 - Krylov and multigrid workspaces;
 - field registries, recorders, snapshot stores, and frame rasterization.
+
+### Aperture projection modules
+
+For the supported simulation interface, select a projection on `TwoVelocityModel`.
+These lower-level modules expose the geometry and operators used in the
+[aperture verification cases](two-velocity-verification.md#Experimental-aperture-methods).
+
+```@docs
+TwoPhaseAMR.WetGeometry
+TwoPhaseAMR.WetGeometry.assemble
+TwoPhaseAMR.WetTransport
+TwoPhaseAMR.WetProjection
+TwoPhaseAMR.BentCut
+TwoPhaseAMR.GeometricMetric
+```
 
 ## Types and constants
 

@@ -35,8 +35,7 @@ module StudyBalances
             case == :projection ? predictor : rest
         flow = FlowSimulation(
             mesh, physics; boundary = FreeSlip(), velocity_model = ModelStudy.model(method; drag = nothing),
-            velocity = method == "one" ? u : (u, u), pressure = case == :taylor_green ? vortex_p : nothing,
-            numerics = NavierStokesOptions(advection = AdvectionOptions(; scheme = LaxWendroff()))
+            velocity = method == "one" ? u : (u, u), pressure = case == :taylor_green ? vortex_p : nothing
         )
         return flow, u
     end
