@@ -325,6 +325,50 @@ end
     @test any(>(0), ghf_counts)
 end
 
+@testset "Integrated arc curvature of an off-centre disk" begin
+    TP = TwoPhaseAMR
+    n, radius = 32, 0.2
+    mesh = BlockTreeMesh(block_size = (n, n), periodic = (true, true))
+    @test_throws ArgumentError InterfaceField(mesh; curvature_method = :unknown)
+    plane(f, r) = (TP._get(f.normal_x, r), TP._get(f.normal_y, r), TP._get(f.intercept, r))
+    for orientation in (1, -1)
+        levelset(x, y) = orientation * (hypot(x - 0.413, y - 0.473) - radius)
+        arc = InterfaceField(mesh, levelset; lipschitz = 1, curvature_method = :integrated_arc)
+        default = InterfaceField(copy(arc.fraction))
+        lhf = InterfaceField(copy(arc.fraction); curvature_method = :lhf)
+        copied = copy(arc)
+        mixed = [
+            r for r in TP._cell_references(mesh)
+                if 0 < TP._get(arc.fraction, r) < 1
+        ]
+        # Include cells that must borrow curvature from covered neighbours.
+        @test any(r -> iszero(TP._get(arc.curvature_quality, r)), mixed)
+        @test all(r -> plane(default, r) == plane(lhf, r) == plane(arc, r), mixed)
+        @test all(r -> TP._get(default.curvature, r) == TP._get(lhf.curvature, r), mixed)
+        # Ordinary height differences retain truncation error even on a circle.
+        @test any(r -> !isapprox(TP._get(default.curvature, r), TP._get(arc.curvature, r)), mixed)
+        @test all(r -> TP._get(copied.curvature, r) == TP._get(arc.curvature, r), mixed)
+        # Arc differences amplify round-off by (R/h)^2, then scale by 1/h.
+        error = maximum(r -> abs(TP._get(arc.curvature, r) - orientation / radius), mixed)
+        @test error <= 64eps() * (radius * n)^2 * n
+    end
+end
+
+@testset "Integrated arc leaves the contact-line curvature of a plane intact" begin
+    n = 16
+    mesh = BlockTreeMesh(block_size = (n, n), periodic = (false, false))
+    field = InterfaceField(
+        mesh; curvature_method = :integrated_arc,
+        contact_angle = (nothing, nothing, acos(0.25), pi / 2),
+    )
+    # A vertical cut through column 8 has cos(θ) = 0. Only the bottom
+    # row feels (cos(θ) - cos(θ_w))/h; allow round-off scaled by 1/h.
+    initialize!(field, (1.0, 0.0), 7.5 / n)
+    curvature = interior(field.curvature, 1)
+    @test curvature[8, 1] ≈ -0.25n atol = 64eps() * n
+    @test maximum(abs, view(curvature, 8, 2:n)) <= 64eps() * n
+end
+
 @testset "Curvature is bounded by the local mesh resolution" begin
     n = 32
     mesh = BlockTreeMesh(

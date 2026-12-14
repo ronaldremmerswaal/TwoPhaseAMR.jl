@@ -31,6 +31,12 @@ estimated with height functions and GHF fits in all modes, so changing the
 advection reconstruction does not disable curvature-based refinement or
 surface tension.
 
+`curvature_method=:lhf` uses ordinary differences of column heights. The
+experimental `:integrated_arc` instead fits a circle to three column averages
+on interior height stencils. Where height coverage vanishes it prefers
+covered face neighbours to the local GHF estimate, if available. The choice
+is shared by all velocity models and does not change the PLIC planes.
+
 The default static contact angle is `π/2` at every non-periodic domain wall
 and at embedded solid geometry. Both domain-wall and embedded angles constrain
 curvature only, not PLIC planes used for advection.
@@ -78,6 +84,7 @@ struct InterfaceField{T, M <: BlockTreeMesh, G} <: AbstractMeshField{T}
     conditional_failure::Vector{Tuple{Int32, T}}
     fraction_floor::T
     reconstruction_method::Symbol
+    curvature_method::Symbol
     contact_angles::NTuple{4, Union{Nothing, T}}
     geometry::G
     embedded_contact_angle::Union{Nothing, T}
@@ -96,7 +103,11 @@ function InterfaceField(
         contact_angle = (pi / 2, pi / 2, pi / 2, pi / 2),
         geometry = nothing, embedded_contact_angle = missing,
         fraction_floor = sqrt(eps(T)), reconstruction_method = :lhf,
+        curvature_method = :lhf,
     ) where {T <: AbstractFloat, M}
+    curvature_method in (:lhf, :integrated_arc) || throw(
+        ArgumentError("curvature_method must be :lhf or :integrated_arc"),
+    )
     reconstruction_method in (:lhf, :lhf_ghf, :wy) || throw(
         ArgumentError(
             "reconstruction_method must be :lhf, :lhf_ghf or :wy",
@@ -138,7 +149,7 @@ function InterfaceField(
         T[], T[], Ref(false), Ref(UInt(0)),
         Tuple{Int32, T}[],
         floor,
-        reconstruction_method, angles,
+        reconstruction_method, curvature_method, angles,
         geometry, isnothing(embedded) ? nothing : T(embedded),
         Ref(UInt(0)),
     )
@@ -148,7 +159,7 @@ InterfaceField(
     mesh::BlockTreeMesh; init = 0, T = eltype(mesh.origin),
     contact_angle = (pi / 2, pi / 2, pi / 2, pi / 2), geometry = nothing,
     embedded_contact_angle = missing, fraction_floor = sqrt(eps(T)),
-    reconstruction_method = :lhf,
+    reconstruction_method = :lhf, curvature_method = :lhf,
 ) = begin
     values = CellField(mesh, T; init = isnothing(geometry) ? init : zero(T))
     if !isnothing(geometry)
@@ -168,7 +179,7 @@ InterfaceField(
     end
     InterfaceField(
         values; contact_angle, geometry, embedded_contact_angle, fraction_floor,
-        reconstruction_method,
+        reconstruction_method, curvature_method,
     )
 end
 Base.copy(field::InterfaceField) = InterfaceField(
@@ -177,6 +188,7 @@ Base.copy(field::InterfaceField) = InterfaceField(
     embedded_contact_angle = field.embedded_contact_angle,
     fraction_floor = field.fraction_floor,
     reconstruction_method = field.reconstruction_method,
+    curvature_method = field.curvature_method,
 )
 
 """
@@ -538,7 +550,7 @@ function _reconstruct_embedded_triple_cell!(field, values, b, i, j, ref, c)
     return nothing
 end
 
-function _reconstruct_interface_cell!(field, values, b, i, j)
+function _reconstruct_interface_cell!(field, values, b, i, j, fit_arc)
     block = field.mesh.blocks[b]
     ref = CellRef(b, i, j)
     c = _conditional_fraction(field, ref)
@@ -556,7 +568,11 @@ function _reconstruct_interface_cell!(field, values, b, i, j)
     geometry = _one_sided_wall_normal(field, values, b, i, j)
     method = 5
     if isnothing(geometry)
-        geometry = _lhf_geometry(values, i + 4, j + 4, block.spacing)
+        geometry = if fit_arc && _arc_interior(field, ref)
+            _lhf_geometry(values, i + 4, j + 4, block.spacing, _integrated_arc_curvature)
+        else
+            _lhf_geometry(values, i + 4, j + 4, block.spacing)
+        end
         method = 1
     end
     if isnothing(geometry)
@@ -690,6 +706,10 @@ function _reconstruct_interface!(field::InterfaceField)
         end
         values = _fill_height_values!(field)
         triple_only = pass > 1 && field.reconstruction_method == :wy
+        # The preceding passes need only the normals. WY visits ordinary
+        # cells just once, even when embedded triple cells need more passes.
+        fit_arc = field.curvature_method === :integrated_arc &&
+            (pass == passes || field.reconstruction_method === :wy)
         _parallel_block_columns(mesh) do b, first_j, last_j
             height_values = @inbounds values[b]
             for j in first_j:last_j, i in 1:nx
@@ -700,10 +720,11 @@ function _reconstruct_interface!(field::InterfaceField)
                     (zero(c) < c < one(c) && zero(c) < solid < one(c)) ||
                         continue
                 end
-                _reconstruct_interface_cell!(field, height_values, b, i, j)
+                _reconstruct_interface_cell!(field, height_values, b, i, j, fit_arc)
             end
         end
     end
+    field.curvature_method === :integrated_arc && _extend_arc_curvature!(field)
     _contact_line_curvature!(field)
     _mark_reconstruction_current!(field)
     return field

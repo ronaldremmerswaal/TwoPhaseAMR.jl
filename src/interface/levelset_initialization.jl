@@ -255,11 +255,11 @@ function InterfaceField(
         contact_angle = (pi / 2, pi / 2, pi / 2, pi / 2),
         geometry = nothing, embedded_contact_angle = missing,
         fraction_floor = sqrt(eps(T)), reconstruction_method = :lhf,
-        kwargs...,
+        curvature_method = :lhf, kwargs...,
     )
     field = InterfaceField(
         mesh; T, contact_angle, geometry, embedded_contact_angle,
-        fraction_floor, reconstruction_method,
+        fraction_floor, reconstruction_method, curvature_method,
     )
     return initialize!(field, levelset; kwargs...)
 end
@@ -280,6 +280,7 @@ function initialize!(
         temporary = InterfaceField(
             field.mesh; T, fraction_floor = field.fraction_floor,
             reconstruction_method = field.reconstruction_method,
+            curvature_method = field.curvature_method,
         )
         initialize!(
             temporary, levelset; atol, maxdepth, min_depth, lipschitz,
