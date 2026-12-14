@@ -1,3 +1,8 @@
+"""
+Construct the corrected volume carrier, mixture divergence and kinetic
+projection for `FluxMimeticProjection`. The pressure constraint acts on the
+same carrier that transports the phase volumes.
+"""
 module WetProjection
 using LinearAlgebra, SparseArrays
 import ..TwoPhaseAMR as TP

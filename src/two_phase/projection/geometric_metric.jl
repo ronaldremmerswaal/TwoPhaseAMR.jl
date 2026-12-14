@@ -1,5 +1,8 @@
-# Cell-volume-compatible, non-diagonal inertia with the original WY carrier.
-# Small uniform, unobstructed tests only. No staggered fraction is needed.
+"""
+Build the volume-compatible inertia and projection for
+`GeometricMimeticProjection` on uniform meshes without solids. Internal
+interface moments retain the original Weymouth–Yue volume carrier.
+"""
 module GeometricMetric
 using LinearAlgebra, SparseArrays
 import ..TwoPhaseAMR as TP

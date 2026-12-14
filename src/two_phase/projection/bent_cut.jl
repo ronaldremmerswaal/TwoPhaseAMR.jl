@@ -1,3 +1,8 @@
+"""
+Construct a two-segment interface inside a square from its wet face intervals
+and phase volume. Used by the geometric aperture projection to form closed
+phase polygons when a straight chord would give the wrong volume.
+"""
 module BentCut
 
 import ..TwoPhaseAMR as TP

@@ -1,3 +1,8 @@
+"""
+Assemble the phase apertures, face moments and local velocity reconstructions
+used by the aperture-based projections. Liquid and gas traces remain separate
+until the projection identifies shared normal velocities.
+"""
 module WetGeometry
 
 using LinearAlgebra, SparseArrays

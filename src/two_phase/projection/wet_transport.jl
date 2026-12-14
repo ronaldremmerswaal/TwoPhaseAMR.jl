@@ -1,3 +1,8 @@
+"""
+Construct the volume-weighted wet inertia and transport phase momentum
+between successive interface geometries using the geometric volume fluxes
+and the change in the velocity reconstruction.
+"""
 module WetTransport
 using LinearAlgebra, SparseArrays
 import ..TwoPhaseAMR as TP
