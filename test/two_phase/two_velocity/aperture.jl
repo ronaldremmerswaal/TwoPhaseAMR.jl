@@ -458,6 +458,34 @@ function thin_sheet()
     return
 end
 
+# A grazing interface, as in the instability wave. The small wet trace
+# between columns 4 and 5 ends on the left. Its only route to the bulk
+# goes through the next row, whose fraction crosses one half.
+function grazing_slip(axis)
+    mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, true))
+    f = only(findall(q -> q.axis == axis && q.center[axis] == 0.5 && q.center[3 - axis] == 3.5 / 8, mesh.faces))
+    u = [face.axis == axis ? p - 1.25 : 0.0 for p in 1:2 for face in mesh.faces]
+    function slip(fraction)
+        field = InterfaceField(mesh)
+        a = interior(field.fraction, 1)
+        c = axis == 1 ? a : transpose(a)
+        c[:, 4] .= (0, 0, 0, 0.00079, 0.04053, 0.09, 0.04, 0)
+        c[:, 5] .= (0.4, 0.42, 0.45, 0.48253, fraction, 0.53, 0.49, 0.43)
+        c[:, 6:8] .= 1
+        op = TP.WetProjection.assemble(field; density = (1.0, 1 / 3))
+        @test 0 < op.s.apertures[f] < 0.1
+        result = TP.WetProjection.project(op, u)
+        @test result.mixture_divergence < 1.0e-11
+        return result.u[f + length(mesh.faces)] - result.u[f]
+    end
+    # Pressure can adjust the unit slip on a sloping interface, but a
+    # small change in fraction must not collapse it to a common velocity.
+    δ = 0.001
+    below, above = slip(0.5 - δ), slip(0.5 + δ)
+    @test below ≈ 1 atol = 0.1
+    return @test below ≈ above atol = 2δ
+end
+
 function folded_film(film)
     n = 16
     h = 1 / n
@@ -592,6 +620,9 @@ end
         closing_pocket()
         moving_sliver()
         thin_sheet()
+        @testset "Grazing slip along axis $axis" for axis in 1:2
+            grazing_slip(axis)
+        end
         @testset "Folded film in phase $p" for p in 1:2
             folded_film(p)
         end

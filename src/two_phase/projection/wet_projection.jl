@@ -116,30 +116,34 @@ function carrier_map(
     return dropzeros!(WG.assemble_csc!(scratch, rows, cols, vals, 2n, width))
 end
 
-# Does a phase have a bulk side in this face's two-cell stencil? The
-# Weymouth--Yue majority criterion distinguishes a resolved sheet from
-# a fragment. A single cut can have two minority neighbours, so include
-# the first open neighbours, including both halves of a coarse side.
+# Look for a phase majority in the incident cells or their open neighbours.
+# At a grazing cut the transverse neighbour can itself be a minority cut
+# cell. Follow that same direction one more open face towards the bulk;
+# losing the majority in the intermediate cell must not erase the slip.
 function supported_trace(s, f, p)
     t = s.topology
-    n = length(s.mesh.faces)
+    axis = s.mesh.faces[f].axis
+    offset = (p - 1) * length(s.mesh.faces)
     dominant(c) = s.V[c, p] >= s.V[c, 3 - p] && s.V[c, p] > 0
+    wet(g) = g > 0 && s.apertures[g + offset] > 0
+    faces(k, c) = (t.sides[k, c], t.second[k, c])
+    neighbour(c, g) = t.face_cells[1, g] == c ? t.face_cells[2, g] : t.face_cells[1, g]
     through = true
     for side in 1:2
         c = t.face_cells[side, f]
         dominant(c) && return true
         # A long film can be thinner than one cell everywhere while
         # its tangential velocity is still independently resolvable.
-        axis = s.mesh.faces[f].axis
         across = axis == 1 ? (side == 1 ? 4 : 2) : (side == 1 ? 1 : 3)
-        through &= any(
-            g -> g > 0 && s.apertures[g + (p - 1) * n] > 0,
-            (t.sides[across, c], t.second[across, c])
-        )
-        for k in 1:4, g in (t.sides[k, c], t.second[k, c])
-            g > 0 && g != f && s.apertures[g + (p - 1) * n] > 0 || continue
-            j = t.face_cells[1, g] == c ? t.face_cells[2, g] : t.face_cells[1, g]
+        through &= any(wet, faces(across, c))
+        for k in 1:4, g in faces(k, c)
+            g != f && wet(g) || continue
+            j = neighbour(c, g)
             dominant(j) && return true
+            s.mesh.faces[g].axis != axis && s.V[j, p] > 0 || continue
+            for h in faces(k, j)
+                wet(h) && dominant(neighbour(j, h)) && return true
+            end
         end
     end
     return through

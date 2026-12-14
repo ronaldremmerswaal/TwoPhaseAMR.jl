@@ -129,10 +129,14 @@ momentum changes in transport or projection.
 
 Flux MM keeps both phase impulses until a common normal is imposed. Besides
 grid-line interfaces, `film_normals` counts pairs sharing a normal because the
-local interface is unresolved: a phase has less than half the square of its
-wet length in the adjacent cells, or has no majority cell there or in their
-open first neighbours and no through path across both cells. A thin
-continuous film therefore need not lose its tangential slip. The film test
+local interface is unresolved. A phase must occupy at least half the square
+of its wet length in the adjacent cells. It also needs a through path across
+both cells or a connection to a cell where it occupies at least half the
+fluid volume. The search includes the adjacent cells and their open first
+neighbours. Along the face, it can continue in the same direction through
+one more open side of a wet neighbour. This avoids forcing a common
+tangential speed at a grazing cut just because the intermediate cell has
+become slightly less than half full. The film test
 only applies away from solids. Merging traces preserves total momentum
 but can lose relative motion.
 
