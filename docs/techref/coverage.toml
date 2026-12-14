@@ -356,10 +356,13 @@ check = "reconstruction_check"
 label = "eq:interface:lhf"
 sources = [
   { file = "src/interface/height_functions.jl", symbol = "_lhf_geometry" },
+  { file = "src/interface/height_functions.jl", symbol = "_stacked_height" },
   { file = "src/interface/height_functions.jl", symbol = "_height_quality" }
 ]
 tests = [
   { file = "test/indicator/phase/height_functions.jl", testset = "LHF planar normals and curvature" },
+  { file = "test/indicator/phase/height_functions.jl", testset = "Geometry of a transported minority stack" },
+  { file = "test/indicator/phase/height_functions.jl", testset = "Stacked heights respect folds and competing strict heights" },
   { file = "test/indicator/phase/height_functions.jl", testset = "Circular LHF curvature converges" },
   { file = "test/indicator/phase/anisotropic_cells.jl", testset = "anisotropic reconstruction refinement" }
 ]

@@ -530,7 +530,45 @@ function _extend_arc_curvature!(field)
     return field
 end
 
+# Transport can partition one minority volume between two adjacent cells
+# in either order. For a complete column with at most two contiguous cuts,
+# use their sum if interchanging them would not change the majority phase.
+# Never join across a pure cell, a majority reversal or unavailable data.
+function _stacked_height(values, i, j, axis, orientation)
+    T = eltype(values)
+    tol, half = 64eps(T), T(0.5)
+    previous, total = one(T), zero(T)
+    mixed = 0
+    for k in -3:3
+        ii, jj = axis == 1 ? (i + k, j) : (i, j + k)
+        checkbounds(Bool, values, ii, jj) || return nothing
+        c = values[ii, jj]
+        isfinite(c) || return nothing
+        v = orientation > 0 ? c : one(T) - c
+        if v >= 1 - tol
+            previous >= 1 - tol && k < 3 || return nothing
+        elseif v <= tol
+            k > -3 || return nothing
+        else
+            mixed += 1
+            mixed <= 2 && abs(k) < 3 && previous > tol || return nothing
+            v < previous - tol || (v - half) * (previous - half) > 0 || return nothing
+        end
+        previous = v
+        total += v
+    end
+    return total - T(3.5)
+end
+
 function _lhf_geometry(values, i, j, spacing, candidate_curvature = _lhf_curvature)
+    # Strict heights always take precedence, including on the other axis.
+    # This fallback is for geometry only, not the height validity test for AMR.
+    result = _lhf_geometry(values, i, j, spacing, candidate_curvature, _local_height)
+    isnothing(result) || return result
+    return _lhf_geometry(values, i, j, spacing, candidate_curvature, _stacked_height)
+end
+
+function _lhf_geometry(values, i, j, spacing, candidate_curvature, column)
     T = promote_type(eltype(values), typeof(spacing[1]), typeof(spacing[2]))
     candidates = ntuple(_ -> ntuple(_ -> zero(T), 5), 4)
     count = 0
@@ -539,10 +577,15 @@ function _lhf_geometry(values, i, j, spacing, candidate_curvature = _lhf_curvatu
         heights = ntuple(3) do k
             offset = k - 2
             ii, jj = axis == 1 ? (i, j + offset) : (i + offset, j)
-            _local_height(values, ii, jj, axis, orientation)
+            column(values, ii, jj, axis, orientation)
         end
         any(isnothing, heights) && continue
         hm, h0, hp = heights
+        # A stacked sheet must have one unambiguous principal axis and
+        # all three volume-equivalent crossings within one cell of each other.
+        if column === _stacked_height
+            maximum(heights) - minimum(heights) < 1 || continue
+        end
         normal_h, tangent_h = spacing[axis], spacing[3 - axis]
         slope = (hp - hm) * normal_h / (2tangent_h)
         norm = sqrt(1 + slope^2)
@@ -561,6 +604,7 @@ function _lhf_geometry(values, i, j, spacing, candidate_curvature = _lhf_curvatu
         has_axis = Base.setindex(has_axis, true, axis)
     end
     count == 0 && return nothing
+    column === _stacked_height && count > 1 && return nothing
     nx = ny = kappa = locality = weight = zero(T)
     for index in 1:count
         c = candidates[index]
