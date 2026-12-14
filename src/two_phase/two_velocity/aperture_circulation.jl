@@ -7,6 +7,7 @@ struct _ApertureCirculation
     paired::Vector{Bool}
     relative::Vector{Float64}
     ψ::Vector{Float64}
+    weight::Vector{Float64}
     status::Vector{Int8}
     z::NTuple{2, Vector{Float64}}
 end
@@ -31,9 +32,17 @@ function _ApertureCirculation(mesh)
     end
     n, m = length(edges), length(vertices)
     return _ApertureCirculation(
-        edges, walls, zeros(Bool, n), zeros(n), zeros(m),
+        edges, walls, zeros(Bool, n), zeros(n), zeros(m), zeros(m),
         zeros(Int8, m), (zeros(n), zeros(n))
     )
+end
+
+@inline function _slip_normal(field, face)
+    na = _averaged_tangent_normal(field, face, face.axis)
+    nt = _averaged_tangent_normal(field, face, 3 - face.axis)
+    # Nearly opposite normals can leave a direction whose square underflows.
+    scale = max(abs(na), abs(nt))
+    return 0 < scale < sqrt(floatmin(Float64)) ? (na / scale, nt / scale) : (na, nt)
 end
 
 # Interpolate jumps, not velocities: any common velocity field then gives
@@ -43,8 +52,7 @@ function _aperture_tangent_jump(s, field, u, paired, f)
     t = s.topology
     face = s.mesh.faces[f]
     d, n = face.axis, length(paired)
-    na = _averaged_tangent_normal(field, face, d)
-    nt = _averaged_tangent_normal(field, face, 3 - d)
+    na, nt = _slip_normal(field, face)
     iszero(nt) && return 0.0
     total = weight = 0.0
     for side in 1:2
@@ -60,24 +68,26 @@ function _aperture_tangent_jump(s, field, u, paired, f)
     return nt * (nt * (u[f] - u[n + f]) - na * transverse) / (na^2 + nt^2)
 end
 
-# -1 blocked, 0 unset, 1 contact, 2 extension. Minmod at a vertex bounds
-# every incident cut-face speed even when neighbouring traces disagree on
-# a sliver. Limiting the face differences instead would break div curl = 0.
-@inline function _slip_vote!(work, i, value, kind)
-    old = work.status[i]
-    return if iszero(old)
+# -1 blocked, 0 unset, 1 wet contact, 2 extension. Minmod only competing
+# extensions; neither contacts nor blocked vertices can be overwritten.
+@inline function _extend_slip!(work, i, value)
+    if iszero(work.status[i])
         work.ψ[i] = value
-        work.status[i] = kind
-    elseif old == kind
+        work.status[i] = 2
+    elseif work.status[i] == 2
         x = work.ψ[i]
         work.ψ[i] = signbit(x) == signbit(value) ? copysign(min(abs(x), abs(value)), x) : 0.0
     end
+    return
 end
 
 function _slip_potential!(work, s, field, p)
-    (; edges, paired, relative, ψ, status) = work
+    (; edges, paired, relative, ψ, weight, status) = work
     t = s.topology
-    offset = (p - 1) * length(edges)
+    n = length(edges)
+    offset = (p - 1) * n
+    fill!(ψ, 0)
+    fill!(weight, 0)
     fill!(status, 0)
     for i in work.walls
         status[i] = -1
@@ -86,14 +96,37 @@ function _slip_potential!(work, s, field, p)
         a, b = edges[f]
         α = s.apertures[offset + f]
         if paired[f]
-            low = (_averaged_tangent_normal(field, face, 3 - face.axis) >= 0) == (p == 1)
+            # A dry end of one cut can be the wet end of another. Average
+            # wet observations by inverse squared intersection sensitivity.
+            na, nt = _slip_normal(field, face)
+            iszero(nt) && continue
+            low = (nt > 0) == (p == 1)
             at_a = low == (face.axis == 1)
-            wet, dry = at_a ? (a, b) : (b, a)
-            status[dry] = -1
-            _slip_vote!(work, wet, (at_a ? -α : α) * relative[f], 1)
-        elseif !isone(α) || s.apertures[length(edges) - offset + f] > 0 ||
+            i = at_a ? a : b
+            status[i] < 0 && continue
+            w = nt^2 / (na^2 + nt^2)
+            iszero(w) && continue
+            status[i] = 1
+            ψ[i] += w * (at_a ? -α : α) * relative[f]
+            weight[i] += w
+        elseif !isone(α) || s.apertures[n - offset + f] > 0 ||
                 !_slip_open(s, field.geometry, f, p)
             status[a] = status[b] = -1
+        end
+    end
+    for i in eachindex(ψ)
+        ψ[i] = status[i] == 1 ? ψ[i] / weight[i] : 0.0
+    end
+    # Each cut limits both endpoints to wet length times tangential jump
+    # magnitude, even on slivers. Limit before differencing to keep div curl
+    # zero. Dry-only endpoints stay zero and cannot accept extensions.
+    for f in eachindex(paired)
+        paired[f] || continue
+        na, nt = _slip_normal(field, s.mesh.faces[f])
+        bound = iszero(nt) ? 0.0 : s.apertures[offset + f] * abs(relative[f] / nt) * hypot(na, nt)
+        for i in edges[f]
+            ψ[i] = clamp(ψ[i], -bound, bound)
+            iszero(status[i]) && (status[i] = -1)
         end
     end
     # Across a pure edge opposite a parallel cut, continue the same
@@ -108,13 +141,10 @@ function _slip_potential!(work, s, field, p)
             t.spacing[t.face_cells[1, g]] == h == t.spacing[t.face_cells[2, g]] || continue
         a, b = edges[g]
         if status[a] == 1
-            _slip_vote!(work, b, ψ[a] + relative[f], 2)
+            _extend_slip!(work, b, ψ[a] + relative[f])
         elseif status[b] == 1
-            _slip_vote!(work, a, ψ[b] - relative[f], 2)
+            _extend_slip!(work, a, ψ[b] - relative[f])
         end
-    end
-    for i in eachindex(status)
-        status[i] <= 0 && (ψ[i] = 0)
     end
     return
 end

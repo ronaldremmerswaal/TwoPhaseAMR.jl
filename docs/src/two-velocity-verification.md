@@ -87,9 +87,24 @@ This does not change the pressure equation or add a source to the mass
 equation. It can change the finite-step VOF solution. The return flow in
 the pure fluid can tighten the time step.
 
-The construction is exact for compatible planar traces, not a reconstruction
-of a curved space-time interface. The potential vanishes on walls and dry
-edges; its one-layer extension uses equal-sized neighbours. Phase scalars
+The curl itself needs only the endpoints of each face. To construct the
+potential, Flux MM uses the phase apertures and the stored PLIC normals,
+not a new polygon clip. A mixed face estimates the potential at its wet
+end from the tangential slip. Near a grid-line crossing, one cut can
+classify a vertex as dry while the next classifies it as wet. The former
+does not cancel the latter. Instead, average the wet estimates with weights
+equal to the squared component of the unit interface normal along the face.
+Bound both endpoint potentials by the available wet length times the
+tangential slip speed **before** differencing. Limiting the face fluxes
+independently would destroy the cancellation around a cell.
+
+For a plane with constant slip, compatible estimates recover the desired
+tangential motion. When estimates conflict or a neighbouring cut limits
+a vertex, the circulation need not recover the target on every face.
+Walls and fully dry or unsupported edges still block the potential; its
+one-layer extension uses equal-sized neighbours. The curl cancellation does
+not remove the small volume changes from snapping nearly pure fractions
+after each WY sweep. Phase scalars
 follow the return circulation on the old volume with implicit upwinding
 before WY. This part is conservative and first-order, not centred.
 Run `julia --project=. benchmark/two_velocity/wet_step.jl` or

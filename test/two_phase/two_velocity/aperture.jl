@@ -251,6 +251,14 @@ function submerged_bed()
         mesh, physics; geometry, boundary = FreeSlip(),
         velocity_model = TwoVelocityModel(GeometricMimeticProjection())
     )
+    @testset "Slip across a graded bed" begin
+        # The sheet meets the bed and also crosses a split coarse side.
+        sheet = InterfaceField(mesh, (x, y) -> y - 0.21; geometry, lipschitz = 1)
+        _, z, s = slip_carrier(sheet, (1.0, 0.0))
+        f = only(findall(q -> q.center == (0.5, 6.5 / 32), mesh.faces))
+        @test 0 < s.apertures[f] < 1
+        @test !iszero(z[2][f])
+    end
     return @testset "Midpoint stress over a graded bed" begin
         free = viscous_increment(mesh, geometry, field, nothing)
         coupled = viscous_increment(mesh, geometry, field, InterphaseDrag())
@@ -486,6 +494,82 @@ function grazing_slip(axis)
     return @test below ≈ above atol = 2δ
 end
 
+# Inspect the instantaneous WY carrier, before any directional sweeps.
+function slip_carrier(field, jump)
+    mesh, geometry = field.mesh, field.geometry
+    op = TP.WetProjection.assemble(field; density = (1.0, 1.0))
+    s, n = op.s, length(mesh.faces)
+    u = [(1.5 - p) * jump[face.axis] for p in 1:2 for face in mesh.faces]
+    vel = ntuple(_ -> FaceVelocity(mesh), 2)
+    TP._aperture_carrier!(vel, op, u)
+    work = TP._ApertureCirculation(mesh)
+    rate = TP._subtract_slip_curl!(work, vel, op, field, u)
+    @test 0 < rate < Inf
+    for (p, z) in pairs(work.z)
+        balance = zeros(ncells(mesh))
+        blocked = 0.0
+        for (f, face) in pairs(mesh.faces)
+            i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+            balance[i] += z[f]
+            balance[j] -= z[f]
+            α = s.apertures[(p - 1) * n + f]
+            if iszero(α) || iszero(min(s.V[i, p], s.V[j, p])) ||
+                    !isnothing(geometry) && (
+                    geometry.aperture[f] < 1 || TP._get(geometry.open_fraction, face.minus) < 1 ||
+                        TP._get(geometry.open_fraction, face.plus) < 1
+                )
+                blocked = max(blocked, abs(z[f]))
+            end
+        end
+        @test iszero(blocked)
+        @test all(iszero, view(z, op.shared))
+        # Up to eight signed subface rates per cell, including wall cells.
+        @test norm(balance, Inf) <= 16eps() * norm(z, Inf)
+    end
+    return vel, work.z, s
+end
+
+function grazing_carrier()
+    # 25 vertices, only 24 interior faces. Liquid lies above a sheet
+    # of slope -δ/2. Its two mixed rows give the centre vertex opposite
+    # roles: wet on the lower cut, dry on the upper cut.
+    mesh = BlockTreeMesh(; base_mesh = (4, 4), block_size = (4, 4), periodic = (false, false))
+    field = InterfaceField(mesh)
+    c = interior(field.fraction, 1)
+    δ = 2.0^-16
+    for i in 1:4
+        shift = (i - 2.5) * δ / 4
+        c[i, :] .= (0, δ + shift, 1 - δ + shift, 1)
+    end
+    jump = (1.0, -δ / 2)
+    vel, z, s = slip_carrier(field, jump)
+    for y in (3 / 8, 5 / 8)
+        f = only(findall(q -> q.center == (0.5, y), mesh.faces))
+        @test 0 < min(s.apertures[f], 1 - s.apertures[f]) < 2δ
+        # Only O(δ) of the unit tangential jump may remain: the shared
+        # sliver changes the majority speed by δ/(2(1-δ)) at leading order.
+        @test abs(vel[1].interior[f] - vel[2].interior[f]) < δ
+    end
+    c .= 1 .- c
+    _, swapped, _ = slip_carrier(field, .-jump)
+    for p in 1:2
+        # Allow round-off in complementary apertures and local projections.
+        @test z[p] ≈ swapped[3 - p] rtol = 64eps()
+    end
+
+    # Two wide transverse openings meet a vanishing liquid tip. Their
+    # circulation must not produce an unbounded speed through the tip.
+    c[:, 1] .= 0
+    c[:, 2] .= δ
+    c[:, 3] .= (0.5, 1 - δ, 1 - δ, 0.5)
+    c[:, 4] .= 1
+    _, z, s = slip_carrier(field, (1.0, 0.0))
+    f = only(findall(q -> q.center == (0.5, 3 / 8), mesh.faces))
+    @test 0 < s.apertures[f] < sqrt(δ)
+    # Equal densities: at most half a unit jump from each endpoint.
+    return @test abs(z[1][f]) <= s.apertures[f] * mesh.faces[f].area
+end
+
 function folded_film(film)
     n = 16
     h = 1 / n
@@ -623,6 +707,7 @@ end
         @testset "Grazing slip along axis $axis" for axis in 1:2
             grazing_slip(axis)
         end
+        @testset "Grazing slip carrier" grazing_carrier()
         @testset "Folded film in phase $p" for p in 1:2
             folded_film(p)
         end
