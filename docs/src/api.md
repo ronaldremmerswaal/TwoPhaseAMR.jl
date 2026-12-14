@@ -64,7 +64,8 @@ diagnostics, or observer events.
 | --- | --- | --- | --- |
 | velocity formulation | `FlowSimulation` | `OneVelocityModel()`, `TwoVelocityModel(...)` | one velocity |
 | surface-tension force | `SurfaceTension` | `CGFM()`, `CSF()` | CGFM |
-| two-velocity projection | `TwoVelocityModel` | `CMDGFMProjection()`, `MimeticProjection()` | CMDGFM |
+| curvature estimate | `InterfaceField` | `:lhf`, `:integrated_arc` | `:lhf` |
+| two-velocity projection | `TwoVelocityModel` | `CMDGFMProjection()`, `MimeticProjection()`, `FluxMimeticProjection()`, `GeometricMimeticProjection()` | CMDGFM |
 | CMDGFM jump inference | `CMDGFMProjection` | `LinearJumpInference()`, `ConstantJumpInference()` | `LinearJumpInference()` |
 | interphase drag | `TwoVelocityModel` | `InterphaseDrag()`, `nothing` | `InterphaseDrag()` |
 
@@ -72,6 +73,9 @@ The two-velocity projection is meaningful only for `TwoVelocityModel`.
 Surface-tension force selection applies to either velocity model. A liquid/gas
 velocity tuple is rejected by `OneVelocityModel` instead of silently changing
 the formulation.
+The experimental [aperture methods](two-velocity-verification.md#Experimental-aperture-methods)
+select momentum transport as well as pressure projection. Neither changes
+the curvature method selected on the interface.
 
 A nonnegative number is shorthand for the default conservative ghost-fluid
 choice: `surface_tension=0.05` is equivalent to

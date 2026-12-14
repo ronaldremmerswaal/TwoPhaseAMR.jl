@@ -25,7 +25,7 @@ end
 """
     run_example(; scale=20, max_level=4, fixed_level=min(1, max_level),
                 final_time=nothing, refinement_ymin=nothing, criteria=nothing,
-                velocity_model=TwoVelocityModel(),
+                velocity_model=TwoVelocityModel(), dynamic_viscosity=(1e-3, 1.75e-5),
                 numerics=NavierStokesOptions(advection=AdvectionOptions(scheme=MonotonizedCentral())),
                 start_studio=nothing, recorder_options=(;), kwargs...)
 
@@ -38,7 +38,8 @@ The interface band is refined to `fixed_level` and the liquid vorticity up to
 returns a tuple of refinement criteria; `velocity` is the flow's velocity, the
 `(liquid, gas)` pair of the two-velocity model.
 The default two-velocity model uses frozen interface fluxes and CMDGFM
-projection. Momentum is advected with the monotonized-central limiter by
+projection. Set `dynamic_viscosity=(0.,0.)` for the inviscid control.
+Momentum is advected with the monotonized-central limiter by
 default: Lax–Wendroff leaves visible dispersive noise in the vorticity of this
 violent impact. Pass `start_studio=studio` after loading TwoPhaseAMRStudio to
 follow the run live. `recorder_options` overrides the recording schedule; other
@@ -53,6 +54,7 @@ function run_example(;
         refinement_ymin = nothing,
         criteria = nothing,
         velocity_model = TwoVelocityModel(),
+        dynamic_viscosity = (1.0e-3, 1.75e-5),
         numerics = NavierStokesOptions(
             advection = AdvectionOptions(scheme = MonotonizedCentral()),
         ),
@@ -93,8 +95,7 @@ function run_example(;
     liquid_velocity = velocity isa FaceVelocity ? velocity : velocity[1]
     density = (1.0e3, 1.0)
     physics = TwoPhase(
-        interface; density,
-        dynamic_viscosity = (1.0e-3, 1.75e-5),
+        interface; density, dynamic_viscosity,
         surface_tension = 7.3e-2, gravity = (0.0, -9.81),
     )
     refinement = isnothing(criteria) ? (

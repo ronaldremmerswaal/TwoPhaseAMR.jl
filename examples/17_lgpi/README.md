@@ -52,6 +52,11 @@ The vorticity plots show the intrinsic value of the majority phase in each
 cell, with the reconstructed interface drawn on top. The vorticity refinement
 indicator uses the liquid velocity, not the gas velocity.
 
+To isolate viscosity, compare `dynamic_viscosity=(0.,0.)` with the default
+viscosities and `velocity_model=TwoVelocityModel(interphase_drag=nothing)`.
+The latter removes only the interphase traction. To compare the fronts
+on identical mesh histories, use the [two-velocity benchmark](../../docs/src/two-velocity-verification.md).
+
 ## Run
 
 From the repository root, a short headless run is:

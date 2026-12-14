@@ -41,12 +41,13 @@ function impact_flow(m::Method, n, member)
     return flow
 end
 
-"""Maxima over the run. A value is present where its phase has staggered
-volume (the single field of the one-velocity model: where the phase has
-fraction); it is resolved where its phase fraction is at least ½ and its
+"""Maxima over the run. A value is present where its phase has positive
+aperture for aperture methods, staggered volume otherwise. Regardless of
+support it is resolved where its phase fraction is at least ½ and its
 aperture positive, and its class is slaved (aperture 0), small
 (0 < a ≤ 0.05) or regular by the aperture of its own phase."""
 mutable struct ImpactObserver <: AbstractObserver
+    aperture_only::Bool
     steps::Int
     min_dt::Float64
     raw::Vector{Float64}                 # liquid, gas
@@ -58,7 +59,8 @@ mutable struct ImpactObserver <: AbstractObserver
     fast_small_steps::Int
 end
 
-ImpactObserver() = ImpactObserver(
+ImpactObserver(m::Method) = ImpactObserver(
+    aperture_only(m),
     0, Inf, zeros(2), zeros(2), zeros(3), (; u = 0.0, aperture = NaN, fraction = NaN, time = NaN), 0, 0, 0,
 )
 
@@ -74,8 +76,14 @@ function TwoPhaseAMR.observe!(o::ImpactObserver, event::Symbol, state, info)
         for phase in 1:2
             fraction = phase == 1 ? alpha : 1 - alpha
             u = velocity isa FaceVelocity ? velocity.interior[i] : velocity[phase].interior[i]
-            isfinite(u) && fraction > 0 || continue
-            speed, aperture = abs(u), apertures[phase][i]
+            aperture = apertures[phase][i]
+            if o.aperture_only
+                aperture > 0 || continue
+                isfinite(u) || error("nonfinite velocity on wet face $i, phase $phase")
+            else
+                isfinite(u) && fraction > 0 || continue
+            end
+            speed = abs(u)
             o.raw[phase] = max(o.raw[phase], speed)
             fraction >= 0.5 && aperture > 0 && (o.resolved[phase] = max(o.resolved[phase], speed))
             phase == 2 || continue
@@ -122,20 +130,20 @@ function run_tier3!(suite; cases = IMPACT_CASES)
             case_name = "V=2 member $member"
             guarded(suite, 3, "impact", case_name, n, m) do
                 flow = impact_flow(m, n, member)
-                o = ImpactObserver()
+                o = ImpactObserver(m)
                 simulate!(flow, IMPACT_TIME; cfl = 0.45, observer = o)
                 rec(name, value; goal = :min) = record!(suite, 3, "impact", case_name, n, m, name, value; goal)
                 rec("gas_raw", o.raw[2])
                 rec("gas_resolved", o.resolved[2])
                 rec("liquid_raw", o.raw[1])
                 rec("liquid_resolved", o.resolved[1])
-                rec("gas_slaved", o.gas_class[1])
+                o.aperture_only || rec("gas_slaved", o.gas_class[1])
                 rec("gas_small", o.gas_class[2])
                 rec("gas_regular", o.gas_class[3])
                 rec("peak_aperture", o.peak.aperture; goal = :info)
                 rec("peak_fraction", o.peak.fraction; goal = :info)
                 rec("peak_time", o.peak.time; goal = :info)
-                rec("slaved_per_step", o.slaved_values / o.steps; goal = :info)
+                o.aperture_only || rec("slaved_per_step", o.slaved_values / o.steps; goal = :info)
                 rec("small_per_step", o.small_values / o.steps; goal = :info)
                 rec("fast_small_steps", o.fast_small_steps; goal = :info)
                 rec("steps", o.steps; goal = :info)

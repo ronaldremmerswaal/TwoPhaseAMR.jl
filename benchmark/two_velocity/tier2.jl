@@ -94,7 +94,7 @@ end
 # ---------------------------------------------------------------- static drop
 METRIC_DESCRIPTIONS["static drop/late_u"] = "largest value for t > T/2 (all present values)"
 METRIC_DESCRIPTIONS["static drop/late_u_resolved"] = "largest value for t > T/2 on mixed faces with phase aperture > 0.05"
-METRIC_DESCRIPTIONS["static drop/K_max"] = "largest kinetic energy (staggered phase masses)"
+METRIC_DESCRIPTIONS["static drop/K_max"] = "largest kinetic energy (aperture methods: full metric; otherwise staggered phase masses)"
 METRIC_DESCRIPTIONS["static drop/K_growth"] = "largest kinetic energy of the last third over that of the first third"
 METRIC_DESCRIPTIONS["static drop/steps"] = "time steps of `simulate!` (package step controller)"
 

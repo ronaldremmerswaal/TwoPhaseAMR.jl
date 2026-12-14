@@ -107,6 +107,10 @@ or reference answers, with the one-velocity model as the reference in the
 time-dependent tiers. It measures and reports; contracts stay in `test/`.
 The problems, metrics and current tables are on the documentation page
 "Two-velocity verification" (`docs/src/two-velocity-verification.md`).
+The experimental `flux_mimetic` and `geometric_mimetic` methods are opt-in
+and not in the default baseline. Run them with
+`--methods=flux_mimetic,geometric_mimetic` without `--compare`; the
+aperture jump diagnostics use wet pairs, not dry continuations.
 
 ```sh
 julia --project=benchmark -t 1 benchmark/two_velocity/run.jl --tier=1 --compare

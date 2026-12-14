@@ -51,6 +51,167 @@ request.
 the failure path. Further options: `--methods`, `--resolutions`, `--impact`,
 `--output` (see the header of `run.jl` and `benchmark/README.md`).
 
+### Experimental aperture methods
+
+Use `TwoVelocityModel(pressure_projection = FluxMimeticProjection())` or
+`TwoVelocityModel(pressure_projection = GeometricMimeticProjection())` in a
+`FlowSimulation` on a Float64 grid of square cells, periodic or with
+stationary impermeable walls. Flux MM supports 2:1 refinement and fixed
+embedded solids. Geometric MM requires a fixed uniform grid without solids.
+Keep the same flow workspace between steps: the geometric method retains
+internal moments.
+Neither method is a default or part of the stored regression baseline.
+
+```sh
+julia --project=benchmark -t 1 benchmark/two_velocity/run.jl --methods=flux_mimetic,geometric_mimetic --tier=1
+julia --project=benchmark -t 1 benchmark/two_velocity/run.jl --methods=flux_mimetic,geometric_mimetic --tier=2,3
+```
+
+Both use the actual centred WY sweeps for mass, and transport momentum in
+the non-diagonal inertia used for projection. Flux MM changes the velocity
+passed to WY to reproduce the affine pressure work. It splits a given
+volume correction between the phases by minimizing the aperture-weighted
+kinetic cost. This can change the slip seen by WY, but does not overwrite
+the phase velocities with their transport velocities.
+
+Flux MM also removes a **phase circulation** before the split sweeps. On
+an inclined sheet the two tangential velocities can give a large apparent
+displacement in the first sweep. The second sweep sees a different PLIC
+and does not undo that displacement. The circulation represents the motion
+relative to the density-weighted tangential velocity. A single potential per
+vertex and phase gives a signed difference on each face, including split
+sides. These differences telescope around every cell. Subtract the rate
+divided by wet length from the sweep velocity, then add its time integral
+to the phase flux **after both sweeps**, before transporting momentum.
+This does not change the pressure equation or add a source to the mass
+equation. It can change the finite-step VOF solution. The return flow in
+the pure fluid can tighten the time step.
+
+The construction is exact for compatible planar traces, not a reconstruction
+of a curved space-time interface. The potential vanishes on walls and dry
+edges; its one-layer extension uses equal-sized neighbours. Phase scalars
+follow the return circulation on the old volume with implicit upwinding
+before WY. This part is conservative and first-order, not centred.
+Run `julia --project=. benchmark/two_velocity/wet_step.jl` or
+`julia --project=. benchmark/two_velocity/geometric_step.jl` for the
+corresponding moving-interface checks.
+
+Geometric MM keeps the intrinsic carrier and fits two interface facets;
+`virtual_cells` in the projection statistics counts cells using algebraic
+moments instead.
+On incompatible traces Flux MM fits a Cartesian velocity to the available
+wet normals (`fitted_normal_cells`) and pairs the resulting moments with
+the actual wet side geometry.
+
+All velocity models use the same `InterfaceField` curvature by default:
+ordinary height differences with a generalised height-function fallback.
+To compare curvature estimators, set `curvature_method=:integrated_arc`
+on `InterfaceField` for **any** model. This fits an arc to three column
+averages, not to three point heights. It uses a small-curvature expansion
+when inversion loses precision or a circular graph cannot be fitted.
+Uncovered interior mixed cells prefer covered face neighbours if available.
+This changes neither PLIC planes nor contact-angle data. Exact circular
+equilibrium on a resolved stencil is not a surface-energy conservation law. If the
+static-drop energy is at roundoff, inspect its absolute maximum and the
+late speed: a ratio of two near-zero peaks is ill-conditioned.
+`DivergenceNorm` measures the WY carrier;
+`intrinsic_divergence` in the projection statistics measures the uncorrected
+aperture flux. The momentum update centres unchanged independent masses;
+the coupled interface band and changing masses use the dissipative terminal
+trace, independent of the staggered advection scheme. The energy identity
+is semi-discrete, not a fully discrete conservation claim. `KineticEnergy`
+includes the internal modes. Both aperture methods apply the sampled
+surface-tension load without subtracting a domain mean. Even on a periodic
+domain its discrete resultant can be nonzero. Distinguish that impulse from
+momentum changes in transport or projection.
+
+Flux MM keeps both phase impulses until a common normal is imposed. Besides
+grid-line interfaces, `film_normals` counts pairs sharing a normal because the
+local interface is unresolved: a phase has less than half the square of its
+wet length in the adjacent cells, or has no majority cell there or in their
+open first neighbours and no through path across both cells. A thin
+continuous film therefore need not lose its tangential slip. The film test
+only applies away from solids. Merging traces preserves total momentum
+but can lose relative motion.
+
+When the interface turns back through adjacent cells, Flux MM adds inertia
+to differences between reconstructed velocities **in the same phase**.
+The weight is the negative cosine of opposing aperture normals, extended
+one mixed-cell ring, times the full face-scale mass and the unoccupied
+fraction of the less filled cell. Only open, wet connections participate.
+This positive term is zero for a uniform phase translation. It changes
+the mass matrix used for transport, projection and diagnostics, not the
+phase volumes. It is a stabilization choice, not a velocity bound or an
+interphase traction.
+
+Regridding transfers cell-phase impulses by restriction or by the children's phase
+volumes, retains the separate reconstruction residual of the interpolated
+velocities, then projects on the new mesh. VOF cleanup at the configured
+fraction floor remains a conservation limit.
+
+Dry phase values are absent (`NaN`), not extrapolated. Compare the paired
+Tier-1 jump errors on wet pairs only (both apertures above `1e-12`); the
+legacy mass weights here are for measurement, not for the solver. Tier 3
+uses the original resolved-velocity definition. A run without `--compare`
+checks completion and solver convergence, not agreement with a baseline.
+
+### Comparing force and impulse
+
+Use the benchmark environment and a separate output directory per study:
+
+```sh
+julia --project=benchmark -t1 benchmark/two_velocity/study_circle.jl --study circle
+julia --project=benchmark -t1 benchmark/two_velocity/study_arc_shape.jl --study shape
+julia --project=benchmark -t1 benchmark/two_velocity/study_stokes.jl --study stokes
+julia --project=benchmark -t1 benchmark/two_velocity/study_force.jl --study force
+```
+
+The circle test crosses both curvature estimators with all four velocity
+models. The graph test measures the estimation error without a fluid solve.
+Stokes-3 uses uniform controls and interface-following AMR up to a finest
+spacing of 1/256. The step log marks steps ending at output times: a very
+short step there need not reflect a stability constraint. The force study
+compares integrated raw load, delivered impulse and pressure impulse for
+Flux MM. It excludes topology-changing steps from its graded-grid check.
+
+### Comparing breaking fronts
+
+From the repository root, the following commands compare the scale-20
+LGPI example with the same leaf keys and physical refinement times. Level
+4 resolves the shoulder at 1.5625 mm; use 5 for 0.78125 mm. Append `nodrag`
+to remove the interphase traction, or `inviscid` to remove both viscosities.
+The default example uses the liquid vorticity and interface instead.
+
+```sh
+for m in cmd mm flux; do
+    julia --project=. -t1 benchmark/two_velocity/lgpi_frames.jl "$m" "front-$m" --matched 4 0.45
+done
+julia --project=. benchmark/two_velocity/front_roughness.jl fronts.csv front-cmd front-mm front-flux
+```
+
+A matched CFL is **not** a matched time step. For the physical case,
+`--lockstep` takes the most restrictive current bound and uses one clock
+for all three solvers. `clock.csv` records the bounds and step sizes.
+The three LGPI flows can run on separate Julia threads. Append `2` after
+the LGPI CFL to start with a 6.25 mm instead of a 12.5 mm incoming-wave
+band. This refines the wave history, unlike adding a level only at the tip.
+
+```sh
+OPENBLAS_NUM_THREADS=1 julia --project=. -t3 benchmark/two_velocity/lgpi_frames.jl --lockstep common 4 0.45
+julia --project=. benchmark/two_velocity/front_roughness.jl common/fronts.csv common/cmd common/mm common/flux
+julia --project=. benchmark/two_velocity/front_roughness.jl --upper common/upper.csv common/cmd common/mm common/flux
+```
+
+`front_roughness.jl` integrates PLIC liquid area in oblique strips at the
+nose. `--upper` instead measures the shoulder 14–94 mm horizontally behind
+the nose, from 1 mm above tip height up to 370 mm. It also rejects
+downward-facing cuts. Both check mesh histories, record actual frame times
+and flag incomplete profiles. Compare unique valid steps at matched tip
+distance. Check that the leftmost interface in the 275–345 mm height band
+still follows the same feature.
+The fourth differences are broadband shape measures, not mode amplitudes.
+
+
 ## Tier 1: single projections
 
 One projection with `Δt = 1` per case and method (tolerance `1e-8` on
