@@ -1864,8 +1864,8 @@ curvatures of the cut cells are not averaged among themselves: replacing them
 by the weighted mean over a cut cell and its cut neighbours made the static
 drop violently unstable in the audit's runs (note \emph{Static drop
 stability}). An identified grid-line value (both cells pure) gets the common
-jump $\sigma\kappa_f\jump{I}_f\meas{f}$ with the face curvature
-of~\cref{ch:forces}. A face whose force needs a curvature that is not
+jump $\sigma\kappa_f\jump{I}_f$ times the open length of the face, with the
+face curvature of~\cref{ch:forces}. A face whose force needs a curvature that is not
 available gets no force and is counted in \code{unresolved_curvature_faces},
 as for the other projections. The projection has no options of its own.
 

@@ -2605,6 +2605,26 @@ end
         mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (4, 4), periodic = (false, false), max_level = 1, refine)
         @test rest!(_mimetic_solid_flow(0, solid, levelset, density; mesh)) <= 1.0e-11
     end
+    # A grid-aligned interface terminates inside a partially open face.
+    # A prescribed constant pressure jump must still be a pure gradient.
+    for formulation in (CSF(), CGFM()), side in (-1, 1)
+        case = _mimetic_solid_case(
+            16, (x, y) -> x - 0.21, (x, y) -> side * (y - 0.5); density = (1000.0, 1.0),
+        )
+        velocity = _mimetic_zero_velocity(case)
+        TP._mimetic_capillary_force!(
+            velocity, case.solver, case.workspace, 0.01; sigma = 0.7, curvature = 5.0, formulation,
+        )
+        a = case.workspace.assembly
+        @test any(i -> a.dof_phase[i] == 3 && 0 < a.dof_aperture[i] < 1, eachindex(a.dof_phase))
+        @test _mimetic_maximum(velocity) > 0
+        stats = project!(
+            velocity, CellField(case.mesh), case.solver, 0.01, case.workspace;
+            tolerance = 1.0e-12, max_iterations = 2000,
+        )
+        @test stats.converged
+        @test _mimetic_maximum(velocity) < 1.0e-10
+    end
     # A drop on a slanted solid at its contact angle with the exact constant
     # curvature: the per-phase capillary force is a gradient and the
     # projection removes it.
