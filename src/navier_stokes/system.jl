@@ -55,9 +55,10 @@ rediscretized tree-geometric hierarchies by default; CG requires equal pre-
 and post-sweep counts for these hierarchies.
 
 For a liquid/gas velocity tuple, `two_velocity_projection` selects the
-physical pressure-gradient model. `CMDGFMProjection()` is the nonsymmetric
-conservative multidimensional ghost-fluid system and BiCGSTAB solve; it is the
-only supported projection.
+physical pressure-gradient model. The default `CMDGFMProjection()` uses
+the nonsymmetric conservative multidimensional ghost-fluid system. See
+[`MimeticProjection`](@ref), [`FluxMimeticProjection`](@ref) and
+[`GeometricMimeticProjection`](@ref) for metric-based alternatives.
 `two_velocity_drag` is the viscous coupling of the two phase velocities
 across the interface, [`InterphaseDrag`](@ref) by default or `nothing`.
 """
@@ -208,8 +209,19 @@ function NavierStokesSystem(
     ) || throw(
         ArgumentError("geometry must share solver mesh and scalar type"),
     )
-    two_velocity_projection isa MimeticProjection &&
+    two_velocity_projection isa Union{MimeticProjection, AbstractApertureProjection} &&
         _reject_mimetic_pressure_options(options.pressure)
+    if two_velocity_projection isa AbstractApertureProjection
+        if two_velocity_projection isa GeometricMimeticProjection && !isempty(adaptivity.criteria)
+            throw(ArgumentError("GeometricMimeticProjection requires a fixed mesh"))
+        end
+        for face in mesh.boundary_faces
+            side = boundary isa VelocityBoundaryConditions ?
+                _side_boundary(boundary, face.axis, face.side) : boundary
+            side isa Union{FreeSlip, NoSlip{StationaryWall}} ||
+                throw(ArgumentError("aperture projections require stationary impermeable walls"))
+        end
+    end
     model, configured_density, configured_dynamic_viscosity = if physics isa SinglePhase
         rho = T(physics.density)
         mu = T(physics.dynamic_viscosity)

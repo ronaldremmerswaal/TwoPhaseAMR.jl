@@ -172,3 +172,29 @@ conflict; the CMDGFM obtains both only through parts that are not
 energy-neutral (technical reference, chapter 10, *Scope and limitations*).
 """
 struct MimeticProjection <: AbstractTwoVelocityProjection end
+
+abstract type AbstractApertureProjection <: AbstractTwoVelocityProjection end
+
+"""
+    FluxMimeticProjection()
+
+Experimental two-velocity model with positive-aperture normal values, a
+non-diagonal VOF-volume inertia and an affine-exact pressure gradient. The
+paired volume flux, not the intrinsic velocity, supplies the geometric CFL
+and WY sweeps. Uses a centred Reynolds transport of the two phase momenta.
+For Float64 square cells, including 2:1 refinement and stationary embedded
+solids. Domain walls must be stationary and impermeable.
+"""
+struct FluxMimeticProjection <: AbstractApertureProjection end
+
+"""
+    GeometricMimeticProjection()
+
+Experimental two-velocity model with a volume-matched, two-facet interface
+and a retained normal-flux moment per phase. On cells whose shared traces
+do not admit the polygon, match the two Cartesian first moments algebraically.
+The primary projected velocities supply WY directly. Use a persistent flow
+workspace: it owns the internal modes. For uniform square Float64 meshes
+without embedded solids.
+"""
+struct GeometricMimeticProjection <: AbstractApertureProjection end

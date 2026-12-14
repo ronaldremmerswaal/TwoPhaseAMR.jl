@@ -71,7 +71,7 @@ function _summary_property(io::IO, label, value; indent = "  ")
 end
 
 const _TwoVelocityProjectionStats =
-    Union{CMDGFMProjectionStats, MimeticProjectionStats}
+    Union{CMDGFMProjectionStats, MimeticProjectionStats, ApertureProjectionStats}
 const _ProjectionSummaryStats =
     Union{LinearSolverStats, _TwoVelocityProjectionStats}
 
@@ -122,6 +122,10 @@ _projection_summary_fields(::CMDGFMProjectionStats) = (
 _projection_summary_fields(::MimeticProjectionStats) = (
     :preconditioner, :mixture_divergence, :mixture_volume_defect,
     :energy_identity_defect, :gridline_faces,
+)
+_projection_summary_fields(::ApertureProjectionStats) = (
+    :mixture_divergence, :intrinsic_divergence, :mixture_volume_defect, :energy_identity_defect,
+    :gridline_faces, :film_normals, :polygon_cells, :virtual_cells, :fitted_normal_cells,
 )
 function _print_projection_summary(
         io::IO, run::ProjectionRunStats, stats::_ProjectionSummaryStats,

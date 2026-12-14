@@ -57,6 +57,7 @@ mutable struct IndependentNavierStokesStep{SS, S, W, F, O, I, Q, R} <: Function
     scalar_snapshots::Q
     advection_forward::Bool
     phase_forward::Bool
+    aperture_snapshot::Vector{R}
     reference_dt::R
 end
 
@@ -80,7 +81,8 @@ function _independent_step_procedure(
         interface_snapshot, scalar_snapshots,
         isnothing(source_workspace.advection) ? true :
             source_workspace.advection.sweep_forward[],
-        phase_forward, one(promote_type(T, eltype(solver.mesh.origin), Float64))
+        phase_forward, promote_type(T, eltype(solver.mesh.origin), Float64)[],
+        one(promote_type(T, eltype(solver.mesh.origin), Float64))
     )
 end
 
@@ -125,6 +127,11 @@ function _prepare_independent_step!(
             _copy_cell_field!(snapshot[2], scalar.gas)
         end
         procedure.phase_forward = source_workspace.two_phase.forward
+        if solver.two_phase.pressure_projection isa GeometricMimeticProjection
+            flow = _two_velocity_flow_workspace!(source_workspace.two_phase, solver.two_phase)
+            values = flow.projection_workspace.values
+            copyto!(resize!(procedure.aperture_snapshot, length(values)), values)
+        end
     end
     procedure.reference_dt = reference_dt
     return procedure
@@ -148,6 +155,11 @@ function (procedure::IndependentNavierStokesStep)(
             _copy_cell_field!(scalar.gas, snapshot[2])
         end
         procedure.workspace.two_phase.forward = procedure.phase_forward
+        if model.pressure_projection isa GeometricMimeticProjection
+            flow = _two_velocity_flow_workspace!(procedure.workspace.two_phase, model)
+            values = flow.projection_workspace.values
+            copyto!(resize!(values, length(procedure.aperture_snapshot)), procedure.aperture_snapshot)
+        end
     end
     stats = step!(
         velocity, pressure, procedure.solver, dt,

@@ -21,7 +21,7 @@ function TwoPhaseModel(
     interface = physics.interface
     pressure_projection isa AbstractTwoVelocityProjection || throw(
         ArgumentError(
-            "pressure_projection must be CMDGFMProjection() or MimeticProjection()",
+            "pressure_projection must be an AbstractTwoVelocityProjection",
         ),
     )
     _check_interphase_drag(interphase_drag)

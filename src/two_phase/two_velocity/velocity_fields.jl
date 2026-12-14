@@ -385,17 +385,17 @@ end
 
 function _prepare_adaptive_phase_velocities!(workspace::AMRWorkspace)
     for (liquid, gas, interface) in workspace.phase_velocities
-        _prepare_adaptive_phase_pair!(workspace, liquid, gas, interface)
+        buffer = workspace.field_buffers[_find_field_buffer(workspace, liquid)]
+        _prepare_adaptive_phase_pair!(buffer, workspace, liquid, gas, interface)
     end
     return
 end
 
-function _prepare_adaptive_phase_pair!(workspace, liquid, gas, interface)
+function _prepare_adaptive_phase_pair!(first_buffer::FaceAMRFieldBuffer, workspace, liquid, gas, interface)
     _mark_inactive_phase_velocities!((liquid, gas), interface)
-    for velocity in (liquid, gas)
-        buffer = workspace.field_buffers[_find_field_buffer(workspace, velocity)]
-        _stage_phase_velocity!(buffer, velocity, interface, workspace.phase_transfer)
-    end
+    second_buffer = workspace.field_buffers[_find_field_buffer(workspace, gas)]
+    _stage_phase_velocity!(first_buffer, liquid, interface, workspace.phase_transfer)
+    _stage_phase_velocity!(second_buffer, gas, interface, workspace.phase_transfer)
     return
 end
 
@@ -410,10 +410,14 @@ end
 
 function _finish_adaptive_phase_velocities!(workspace::AMRWorkspace)
     for (liquid, gas, interface) in workspace.phase_velocities
-        _mark_inactive_phase_velocities!((liquid, gas), interface)
+        buffer = workspace.field_buffers[_find_field_buffer(workspace, liquid)]
+        _finish_adaptive_phase_pair!(buffer, workspace, (liquid, gas), interface)
     end
     return
 end
+
+_finish_adaptive_phase_pair!(::FaceAMRFieldBuffer, workspace, velocity, interface) =
+    _mark_inactive_phase_velocities!(velocity, interface)
 
 """Set both phase velocities from `(liquid_function, gas_function)`."""
 function set_velocities!(

@@ -274,12 +274,17 @@ function _rebuild_two_phase_topology_dependent_state!(
 end
 
 function _navier_stokes_amr_workspace(
-        velocity, pressure, solver::NavierStokesSystem
+        velocity, pressure, solver::NavierStokesSystem, flow_workspace = nothing,
     )
     workspace = velocity isa TwoPhaseVelocity ?
         AMRWorkspace(solver.mesh, pressure) : AMRWorkspace(solver.mesh, velocity, pressure)
     if velocity isa TwoPhaseVelocity
-        register_adaptive_field!(workspace, velocity, solver.two_phase.interface)
+        model = solver.two_phase
+        if model.pressure_projection isa FluxMimeticProjection
+            _register_aperture_transfer!(workspace, velocity, model, flow_workspace)
+        else
+            register_adaptive_field!(workspace, velocity, model.interface)
+        end
     end
     if !isnothing(solver.two_phase)
         register_adaptive_field!(workspace, solver.two_phase.interface)

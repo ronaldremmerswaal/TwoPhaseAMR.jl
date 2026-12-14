@@ -1,0 +1,566 @@
+module ApertureTests
+using Test, LinearAlgebra, SparseArrays, TwoPhaseAMR
+const TP = TwoPhaseAMR
+
+function sample(flow, diagnostic)
+    state = TP.SimulationState(
+        flow.velocity, flow.pressure, flow.system,
+        flow.time, flow.steps, flow.workspace
+    )
+    return TP.diagnostic_value(diagnostic, state)
+end
+
+function moving_drop(method, ratio)
+    mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, true))
+    sign = ratio > 1 ? 1 : -1
+    field = InterfaceField(mesh, (x, y) -> sign * (hypot(x - 0.505, y - 0.493) - 0.316); lipschitz = 1)
+    physics = TwoPhase(
+        field; density = ratio > 1 ? (1.0, 0.001) : (0.001, 1.0),
+        dynamic_viscosity = (0.0, 0.0), surface_tension = 0.0
+    )
+    data = ntuple(2) do p
+        (x, y, t, d) -> (0.6, -0.4)[d] + (p == 1 ? sign : -sign) * 0.001sinpi(2x + 2y + d / 3)
+    end
+    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(method), velocity = data)
+    p = project!(flow)
+    @test p.converged && abs(p.energy_identity_defect) < 1.0e-12
+    if method isa FluxMimeticProjection
+        @test p.intrinsic_divergence > 1.0e-6 && p.mixture_divergence < 1.0e-11
+    else
+        @test p.intrinsic_divergence < 1.0e-11
+    end
+    @test sample(flow, DivergenceNorm()) < 1.0e-11
+    initial = sample(flow, LinearMomentum())
+    mass = integrate(field)
+    energy = sample(flow, KineticEnergy())
+    @test isfinite(energy) && energy > 0
+    @test 0.001 < stable_timestep(flow)
+    for _ in 1:2
+        stats = step!(flow, 0.001; tolerance = 1.0e-11)
+        @test stats.converged && abs(stats.energy_identity_defect) < 1.0e-12
+        @test abs(integrate(field) - mass) < 1.0e-14
+        @test norm(sample(flow, LinearMomentum()) - initial, Inf) < 1.0e-13
+        @test sample(flow, DivergenceNorm()) < 1.0e-11
+        apertures = TP._current_phase_face_apertures!(field)
+        for p in 1:2
+            @test all(
+                i -> apertures[p][i] > 0 ? isfinite(flow.velocity[p].interior[i]) :
+                    isnan(flow.velocity[p].interior[i]), eachindex(apertures[p])
+            )
+        end
+    end
+    @test sample(flow, KineticEnergy()) <= energy + 1.0e-12
+    return flow
+end
+
+# The previous endpoint is still needed for work replay after a step.
+function moving_endpoints(flow)
+    state = flow.workspace.two_phase.two_velocity[]
+    assemble() = TP.WetProjection.assemble(flow.interface; density = flow.system.two_phase.density)
+    old, ref = TP._aperture_operator!(state), assemble()
+    changed = false
+    for _ in 1:3
+        step!(flow, 0.0125; tolerance = 1.0e-11)
+        new, fresh = TP._aperture_operator!(state), assemble()
+        changed |= ref.s.wet != fresh.s.wet
+        for (op, direct) in ((old, ref), (new, fresh))
+            @test op.s.wet == direct.s.wet
+            @test op.slots == direct.slots
+            # Allow round-off in local assembly and the short carrier stencils.
+            tol = 256eps()
+            @test op.M ≈ direct.M rtol = tol
+            @test op.s.Q ≈ direct.s.Q rtol = tol
+            x = sin.(direct.slots)
+            @test op.carrier * x ≈ direct.carrier * x rtol = tol
+        end
+        old, ref = new, fresh
+    end
+    return @test changed
+end
+
+function crossing(method)
+    mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh, (x, y) -> abs(y - 0.5 - 0.94 / 16) - 0.25; lipschitz = 1)
+    physics = TwoPhase(field; density = (1.0, 0.001), dynamic_viscosity = (0.0, 0.0), surface_tension = 0.0)
+    initial = ntuple(p -> (x, y, t, d) -> d == 1 ? (0.4, -0.6)[p] : 1.0, 2)
+    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(method), velocity = initial)
+    active = isfinite.(flow.velocity[1].interior)
+    step!(flow, 0.16 / 16; tolerance = 1.0e-11)
+    @test active != isfinite.(flow.velocity[1].interior)
+    for p in 1:2
+        u = flow.velocity[p].interior
+        @test maximum(
+            abs(u[i] - initial[p](0, 0, 0, f.axis)) for (i, f) in pairs(mesh.faces)
+                if isfinite(u[i])
+        ) < 1.0e-10
+    end
+    return
+end
+
+function closed_drop(method)
+    # The sampled jump on an off-centre ellipse need not have zero resultant.
+    # It must not drive the far field before the pressure projection.
+    mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(
+        mesh, (x, y) -> hypot((x - 0.487) / 1.3, (y - 0.507) * 1.2) - 0.3;
+        lipschitz = 1.2
+    )
+    physics = TwoPhase(
+        field; density = (1.0, 0.001), dynamic_viscosity = (0.0, 0.0),
+        surface_tension = 1.0
+    )
+    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(method))
+    phase, model = flow.workspace.two_phase, flow.system.two_phase
+    state = TP._two_velocity_flow_workspace!(phase, model)
+    op = TP._aperture_operator!(state)
+    dt = 0.001
+    u = zeros(size(op.lift, 1))
+    b = TP._aperture_pressure_rhs(op, model, u, Ref(0), false)
+    TP._aperture_sources!(u, op, model, phase, dt, Ref(0), state.projection_workspace.solvers)
+    # These pure gas faces lie outside the interface stencil, with isolated
+    # diagonal masses. The pressure correction itself is not local.
+    far = [i + length(mesh.faces) for (i, f) in pairs(mesh.faces) if maximum(f.center) < 0.1]
+    @test maximum(abs, u[far]) == 0
+    @test norm(u, Inf) > 0
+    # Compare delivered impulse, not a prescribed value of the curvature error.
+    # The unforced transport of the initial state at rest has zero impulse.
+    expected = dt * (op.s.Z[op.slots, :]' * b)
+    @test norm(expected) > 1000eps() * dt * norm(b, Inf)
+    stats = step!(flow, dt)
+    @test sample(flow, KineticEnergy()) > 1.0e-14
+    return @test sample(flow, LinearMomentum()) ≈ expected + collect(stats.momentum_change) atol = 1.0e-14
+end
+
+function static_drop(swap)
+    n, radius = 32, 0.2
+    mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (8, 8), periodic = (true, true))
+    cx, cy = 0.5 + 0.21 / n, 0.5 + 0.37 / n
+    sign = swap ? -1 : 1
+    field = InterfaceField(
+        mesh, (x, y) -> sign * (hypot(x - cx, y - cy) - radius);
+        lipschitz = 1, curvature_method = :integrated_arc
+    )
+    density = swap ? (0.001, 1.0) : (1.0, 0.001)
+    physics = TwoPhase(field; density, dynamic_viscosity = (0.0, 0.0), surface_tension = 1.0)
+    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(FluxMimeticProjection()))
+    dt = min(0.001, stable_timestep(flow))
+    for _ in 1:2
+        step!(flow, dt; tolerance = 1.0e-11)
+        # Allow amplification of projection round-off in light-phase traces;
+        # the mass-weighted RMS speed should stay below the solver tolerance.
+        @test sample(flow, MaximumVelocity()) < 1.0e-9
+        @test sample(flow, KineticEnergy()) < 1.0e-23
+    end
+    # Compare pure cells to eliminate the pressure gauge. Swapping the
+    # phase labels must not reverse the physical Laplace jump.
+    refs = TP._cell_references(mesh)
+    pressure(c) = TP._get(flow.pressure, first(r for r in refs if TP._get(field.fraction, r) == c))
+    return @test sign * (pressure(1) - pressure(0)) ≈ 1 / radius rtol = 1.0e-9
+end
+
+function replay_drop()
+    mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.505, y - 0.493) - 0.316; lipschitz = 1)
+    physics = TwoPhase(
+        field; density = (1.0, 0.001), dynamic_viscosity = (0.0, 0.0),
+        surface_tension = 0.0
+    )
+    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(GeometricMimeticProjection()))
+    options = (; tolerance = 1.0e-10, max_cycles = 500)
+    force = (x, y, t, d) -> d == 1 ? 2.0 : -1.0
+    replay = TP._independent_step_procedure(flow.system, force, options, flow.workspace)
+    TP._prepare_independent_step!(replay, flow.system, flow.workspace, 0.001)
+    for dt in (0.00025, 0.00075)
+        v = copy.(flow.velocity)
+        replay(v, copy(flow.pressure), dt; time = 0.0)
+        for u in v
+            @test maximum(
+                abs(u.interior[i] - dt * force(0, 0, 0, face.axis))
+                    for (i, face) in pairs(mesh.faces) if isfinite(u.interior[i])
+            ) < 1.0e-12
+        end
+    end
+    return
+end
+
+# Move across a 2:1 interface, first refining and then removing a patch
+# that cuts the drop. The target is the physical impulse, not the impulse
+# of the initial mesh evaluated with a potentially wrong mass matrix.
+function changing_mesh()
+    mesh = BlockTreeMesh(;
+        base_mesh = (8, 8), block_size = (4, 4), max_level = 1,
+        periodic = (true, true), adaptation = MeshAdaptationOptions(; coarsen_delay = 0)
+    )
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.48, y - 0.49) - 0.27; lipschitz = 1)
+    density = (1000.0, 1.0)
+    physics = TwoPhase(field; density, dynamic_viscosity = (0.0, 0.0), surface_tension = 0.0)
+    speed = [0.6, -0.4]
+    init = (x, y, t, d) -> speed[d]
+    criterion = InterpolationErrorIndicator(
+        field.fraction; E_refine = 2.0, E_coarsen = 1.0,
+        minimum_level = 1, maximum_level = 1, xmax = 0.46, t_end = 0.0015
+    )
+    flow = FlowSimulation(
+        mesh, physics; velocity = (init, init), adaptivity = Adaptivity(; criteria = criterion),
+        velocity_model = TwoVelocityModel(FluxMimeticProjection())
+    )
+    liquid = integrate(field)
+    mass = density[1] * liquid + density[2] * (1 - liquid)
+    for n in (160, 64)
+        step!(flow, 0.001; tolerance = 1.0e-11)
+        @test ncells(mesh) == n
+        @test integrate(field) ≈ liquid atol = 1.0e-13
+        @test sample(flow, LinearMomentum()) ≈ mass * speed rtol = 2.0e-12
+        @test sample(flow, KineticEnergy()) ≈ mass * dot(speed, speed) / 2 rtol = 2.0e-12
+        @test sample(flow, DivergenceNorm()) < 1.0e-10
+        for p in 1:2
+            active = TP._current_phase_face_apertures!(field)[p] .> 0
+            values = flow.velocity[p].interior
+            @test all(isnan, values[.!active])
+            @test maximum(abs(values[i] - speed[mesh.faces[i].axis]) for i in findall(active)) < 1.0e-9
+        end
+    end
+    return
+end
+
+# A submerged curved bed with both covered and partially open cells, and a
+# hydrostatic surface cutting a coarse/fine transition.
+function submerged_bed()
+    mesh = BlockTreeMesh(;
+        base_mesh = (16, 16), block_size = (4, 4), max_level = 1,
+        periodic = (false, false), refine = (key, origin, extent) -> key.level == 0 && origin[1] < 0.5
+    )
+    geometry = GeometryField(mesh, (x, y) -> hypot(x / 0.85, y / 0.22) - 1; lipschitz = 5)
+    field = InterfaceField(mesh, (x, y) -> y - 0.613; geometry, lipschitz = 1)
+    physics = TwoPhase(
+        field; density = (1000.0, 1.0), dynamic_viscosity = (1.0e-3, 1.75e-5),
+        surface_tension = 0.073, gravity = (0.0, -9.81)
+    )
+    flow = FlowSimulation(
+        mesh, physics; geometry, boundary = FreeSlip(),
+        velocity_model = TwoVelocityModel(FluxMimeticProjection())
+    )
+    initial = integrate(field)
+    for _ in 1:2
+        stats = step!(flow, 0.001; tolerance = 1.0e-11)
+        @test stats.mixture_divergence < 1.0e-9
+        @test sample(flow, MaximumVelocity()) < 1.0e-9
+        @test integrate(field) ≈ initial atol = 1.0e-13
+    end
+    @test_throws ArgumentError FlowSimulation(
+        mesh, physics; geometry, boundary = FreeSlip(),
+        velocity_model = TwoVelocityModel(GeometricMimeticProjection())
+    )
+    return @testset "Midpoint stress over a graded bed" begin
+        free = viscous_increment(mesh, geometry, field, nothing)
+        coupled = viscous_increment(mesh, geometry, field, InterphaseDrag())
+        # Drag must change the update well above the solve error.
+        @test norm(coupled - free, Inf) > 1.0e-6 * norm(free, Inf)
+    end
+end
+
+function viscous_increment(mesh, geometry, field, drag)
+    physics = TwoPhase(field; density = (1000.0, 1.0), dynamic_viscosity = (10.0, 0.02))
+    flow = FlowSimulation(
+        mesh, physics; geometry, boundary = FreeSlip(),
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), drag)
+    )
+    phase, model = flow.workspace.two_phase, flow.system.two_phase
+    state = TP._two_velocity_flow_workspace!(phase, model)
+    op = TP._aperture_operator!(state)
+    dt = 0.001
+    x = sin.(op.slots)
+    u = op.lift * x
+    diffusion = TP._update_dynamic_viscosity!(phase.diffusion, field, model.dynamic_viscosity)
+    K = TP._aperture_dissipation(op, model, diffusion, u)
+    ref = cholesky(Symmetric(op.M + (dt / 2) * K)) \ (-dt * (K * x))
+    TP._aperture_viscous_step!(u, op, model, phase, dt, state.projection_workspace.solvers, 500)
+    delta = u[op.slots] - x
+    mid = x + delta / 2
+    loss = dt * dot(mid, K, mid)
+    # Allow amplification of the refined velocity residual (64 eps) by
+    # the density contrast, and cancellation when recovering the increment.
+    tol = 64eps() * 1000
+    @test norm(delta - ref, Inf) <= tol * norm(ref, Inf)
+    @test loss > 0
+    @test dot(mid, op.M, delta) ≈ -loss rtol = tol
+    return delta
+end
+
+# One light trace and two coupled bulk traces. The first CG iterate can
+# satisfy the velocity check (1.9e-15) but miss the momentum tolerance
+# (1.9e-8), even with O(1) initial velocities. The caller needs both.
+function mixed_scale_stress()
+    mesh = BlockTreeMesh(; block_size = (8, 8), periodic = (true, true))
+    solver = TP.ApertureSolver(InterfaceField(mesh), (1.0, 0.001), FluxMimeticProjection())
+    work = TP._WetSolvers(solver)
+    v = work.pressure.viscous
+    for a in (v.face_sum, v.face_stress, v.drag, v.product)
+        fill!(resize!(a, 3), 0.0)
+    end
+    trace = TP._WetStress([1, 2, 3], zeros(Int, 3), [1, 2, 3], ones(3), Int[], Int[])
+    a = 1.9e-8
+    M = spdiagm(0 => [5.0e-15, 1 - 2a, 1 - 2a])
+    K = sparse([5.0e-15 0.0 0.0; 0.0 2a -a; 0.0 -a 2a])
+    A = TP._WetViscous(M, K, 1.0, trace, v)
+    B = TP._WetBlock([1.0e-14, 1.0, 1.0], Int[], nothing, Float64[], Float64[])
+    rhs = [1.0e-14, 1.0e-7, 0.0]
+    delta, _ = TP._wet_krylov!(work, A, rhs, B, true, 50)
+    @test norm(rhs - (M + K) * delta, Inf) <= sqrt(eps()) * norm(rhs, Inf)
+    return @test delta[1] ≈ 1.0
+end
+
+# Cropped gas fractions from the V=2 drop impact. Two adjacent traces on
+# the right of this pocket have only 3.5e-7 cell volumes between them, yet
+# one aperture is 0.227. An equal and opposite local impulse of one pocket
+# mass should move the pocket, not accelerate those two traces in isolation.
+function closing_pocket()
+    mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh; init = 1.0)
+    gas = [
+        0.0         0.0          0.0         3.62904e-8
+        4.91538e-5  2.30561e-4   7.51729e-7  3.14891e-7
+        3.42229e-4  2.46137e-3   1.13925e-7  0.0
+        2.88551e-6  0.0          0.0         0.0
+    ]
+    interior(field.fraction, 1)[2:5, 3:6] .= 1 .- gas'
+    op = TP.WetProjection.assemble(field; density = (1000.0, 1.0))
+    i = only(findall(f -> f.axis == 2 && f.center == (4.5 / 8, 3 / 8), mesh.faces))
+    impulse = zeros(2length(mesh.faces))
+    impulse[i] = -sum(gas) / 64
+    # Put the opposite impulse on the next gas trace, not on the same
+    # shared normal: the pair must have a nontrivial projected response.
+    j = only(findall(f -> f.axis == 2 && f.center == (4.5 / 8, 4 / 8), mesh.faces))
+    impulse[j + length(mesh.faces)] = -impulse[i]
+    predictor = op.lift * TP._aperture_mass_solve(op.M, op.lift' * impulse)
+    result = TP.WetProjection.project(op, predictor)
+    @test norm(predictor, Inf) < 2
+    @test 0 < norm(result.u, Inf) < 2
+    @test result.divergence < 1.0e-10
+    return @test norm(op.s.Z' * (op.metric.M * result.u), Inf) < 1.0e-12
+end
+
+# Two straight sheets, neither grid-aligned. Each phase has a different
+# constant tangential speed; only the common normal velocity can move them.
+function oblique_slip(reverse)
+    n = 16
+    mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (8, 8), periodic = (true, true))
+    density = (1000.0, 1.0)
+    tangent, normal = (1, 2) ./ sqrt(5), (-2, 1) ./ sqrt(5)
+    speed = ntuple(p -> tangent .* ((p == 1 ? -1 : 1000) / 1001 - 0.25) .+ 0.4 .* normal, 2)
+    function exact(x, y, t)
+        z = mod(-2x + y - 0.37 / n - 0.4sqrt(5) * t + 0.5, 1) - 0.5
+        return TP._plane_fraction(-2 / n, 1 / n, 0.25 - z) - TP._plane_fraction(-2 / n, 1 / n, -0.25 - z)
+    end
+    c = CellField(mesh)
+    refs = TP._cell_references(mesh)
+    for r in refs
+        TP._set!(c, exact(cellcenter(mesh, r.block, r.i, r.j)..., 0.0), r)
+    end
+    field = InterfaceField(c; reconstruction_method = :lhf)
+    q = PhaseScalar(field; liquid = (x, y) -> 1 + 0.1sinpi(2x), gas = (x, y) -> 2 + 0.2cospi(2y))
+    constant = PhaseScalar(field; liquid = 3.0, gas = 7.0)
+    inventory() = (integrate(q, :liquid), integrate(q, :gas))
+    initial = inventory()
+    physics = TwoPhase(field; density, dynamic_viscosity = (0.0, 0.0), scalars = (q, constant))
+    flow = FlowSimulation(
+        mesh, physics; velocity_model = TwoVelocityModel(FluxMimeticProjection()),
+        velocity = ntuple(p -> (x, y, t, d) -> speed[p][d], 2)
+    )
+    flow.workspace.two_phase.forward = !reverse
+    for step in 1:8
+        dt = stable_timestep(flow; cfl = 0.35)
+        step!(flow, dt; tolerance = 1.0e-11)
+        wy = flow.workspace.two_phase.advection
+        @test phase_flux_diagnostics(wy).maximum_partition_defect < 1.0e-14
+        if step == 6
+            # An omitted or reversed circulation also preserves the
+            # inventory. Check the direction in fully occupied gas cells.
+            tracer(y) = 2 + 0.2cospi(2 * (y - speed[2][2] * flow.time))
+            @test maximum(
+                abs(TP._get(q.gas, r) - tracer(cellcenter(mesh, r.block, r.i, r.j)[2]))
+                    for r in refs if iszero(TP._get(c, r))
+            ) < 0.04
+        end
+        @test maximum(
+            abs(TP._get(c, r) - exact(cellcenter(mesh, r.block, r.i, r.j)..., flow.time))
+                for r in refs
+        ) < 1.0e-10
+        for p in 1:2
+            @test inventory()[p] ≈ initial[p] atol = 1.0e-12
+            tracer = p == 1 ? constant.liquid : constant.gas
+            @test all(r -> abs(TP._get(tracer, r) - (p == 1 ? 3 : 7)) < 1.0e-12, refs)
+            u = flow.velocity[p].interior
+            @test maximum(
+                abs(u[i] - speed[p][f.axis]) for (i, f) in pairs(mesh.faces)
+                    if isfinite(u[i])
+            ) < 1.0e-9
+        end
+    end
+    return
+end
+
+# Under-resolved liquid/gas fragments make the band inverse amplify
+# round-off. Check velocities against the unfused direct equations, not
+# just a small global residual dominated by the heavy bulk.
+function moving_sliver()
+    mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh, (x, y) -> 0.0227 - hypot(x - 0.51, y - 0.512); lipschitz = 1)
+    density = (0.001, 1.0)
+    solver = TP.ApertureSolver(field, density, FluxMimeticProjection())
+    work = TP._WetSolvers(solver)
+    assemble() = TP.WetProjection.assemble(
+        field; density, margin = 0.01,
+        topology = work.pressure.topology, factor_in_solver = true, scratch = work.columns.scratch
+    )
+    old = assemble()
+    n = length(mesh.faces)
+    for k in 1:5
+        velocity = ntuple(2) do p
+            FaceVelocity(
+                mesh, (x, y, t, d) -> (p == 1 ? 1.0 : -0.7) *
+                    (d == 1 ? sin(2π * y + 0.4) + 0.2 : 0.8cos(2π * x + 0.1k + 0.4))
+            )
+        end
+        wy = WYAdvectionWorkspace(field, velocity)
+        advect!(field, velocity, 0.9stable_timestep(velocity, wy), wy; check_timestep = false)
+        new = assemble()
+        TP._wet_pressure_setup!(solver, work.pressure, new, work.columns.scratch)
+        u = zeros(2n)
+        for i in old.s.wet
+            u[i] = (i <= n ? 0.8 : -0.56) + 0.05sin(1.7i + k)
+        end
+        for f in old.shared
+            u[n + f] = u[f]
+        end
+        ref = TP._aperture_transport(old, new, wy, u)
+        v = TP._aperture_transport(old, new, wy, u, work)
+        @test norm(v - ref, Inf) <= 1.0e-10 * norm(ref, Inf)
+        old = new
+    end
+    return
+end
+
+function thin_sheet()
+    mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh, (x, y) -> 0.4 / 16 - abs(y - 0.5); lipschitz = 1)
+    physics = TwoPhase(field; density = (1000.0, 1.0), dynamic_viscosity = (0.0, 0.0))
+    velocity = ntuple(p -> (x, y, t, d) -> d == 1 ? p - 1.5 : 0.0, 2)
+    flow = FlowSimulation(mesh, physics; velocity, velocity_model = TwoVelocityModel(FluxMimeticProjection()))
+    project!(flow)
+    for p in 1:2
+        u = flow.velocity[p].interior
+        @test maximum(
+            abs(u[i] - (p - 1.5)) for (i, f) in pairs(mesh.faces)
+                if f.axis == 1 && isfinite(u[i])
+        ) < 1.0e-10
+    end
+    return
+end
+
+function folded_film(film)
+    n = 16
+    h = 1 / n
+    mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (8, 8), periodic = (true, true))
+    sign = film == 1 ? 1 : -1
+    field = InterfaceField(mesh, (x, y) -> sign * (abs(y - 0.5) - 0.4h); lipschitz = 1)
+    density = (1.0, 0.1)
+    physics = TwoPhase(field; density, dynamic_viscosity = (0.0, 0.0), surface_tension = 0.0)
+    model = TwoVelocityModel(FluxMimeticProjection())
+    wave = ntuple(p -> (x, y, t, d) -> d == 1 ? sinpi(2x + 4y + p / 3) : 0.0, 2)
+    flow = FlowSimulation(mesh, physics; velocity_model = model, velocity = wave)
+
+    # Evaluate the volume form directly on the wet face values, replacing
+    # the Gram energy of each reconstructed velocity by its VOF energy.
+    s = TP.WetGeometry.assemble(field; density)
+    nf = length(mesh.faces)
+    u = zeros(2nf)
+    for p in 1:2, f in eachindex(mesh.faces)
+        k = f + (p - 1) * nf
+        s.apertures[k] > 0 && (u[k] = flow.velocity[p].interior[f])
+    end
+    q = reshape(s.Q * u, 2, 2, :)
+    volume = dot(u, s.M, u) / 2
+    for c in axes(s.V, 1), p in 1:2
+        v = view(q, :, p, c)
+        volume += density[p] * (s.V[c, p] * dot(v, v) - dot(v, view(s.G, :, :, p, c), v)) / 2
+    end
+
+    # Opposite normals give unit weight on both cut rows. Every incident
+    # wet edge has minimum phase fraction 0.4 (film) or 0.6 (exterior).
+    fold = 0.0
+    for (f, face) in pairs(mesh.faces)
+        abs(face.center[2] - 0.5) <= h || continue
+        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        for p in 1:2
+            s.apertures[f + (p - 1) * nf] > 0 || continue
+            weight = density[p] * h^2 * (p == film ? 0.6 : 0.4)
+            fold += weight * sum(abs2(q[d, p, i] - q[d, p, j]) for d in 1:2) / 2
+        end
+    end
+    # Round-off in the two different accumulation orders over O(n²) cells.
+    tol = 16n^2 * eps()
+    @test sample(flow, KineticEnergy()) ≈ volume + fold rtol = tol
+
+    # Uniform phase slip and a common normal translation cost no fold
+    # energy. Move the film without leaving the two cut rows.
+    speed = ((0.4, 1.0), (-0.6, 1.0))
+    velocity = ntuple(p -> (x, y, t, d) -> speed[p][d], 2)
+    flow = FlowSimulation(mesh, physics; velocity_model = model, velocity)
+    mass = ntuple(p -> density[p] * (p == film ? 0.8h : 1 - 0.8h), 2)
+    energy = sum(mass[p] * sum(abs2, speed[p]) / 2 for p in 1:2)
+    momentum = [sum(mass[p] * speed[p][d] for p in 1:2) for d in 1:2]
+    @test sample(flow, KineticEnergy()) ≈ energy rtol = tol
+    step!(flow, 0.1h; tolerance = 1.0e-11)
+    # The upper row now holds 0.5 of a cell, the lower one 0.3. Allow
+    # the projection tolerance and its amplification in individual traces.
+    function fraction(r)
+        y = cellcenter(mesh, r.block, r.i, r.j)[2]
+        a = abs(y - 0.5) > h ? 0.0 : y > 0.5 ? 0.5 : 0.3
+        return film == 1 ? a : 1 - a
+    end
+    @test maximum(abs(TP._get(field.fraction, r) - fraction(r)) for r in TP._cell_references(mesh)) < 1.0e-11
+    @test sample(flow, LinearMomentum()) ≈ momentum rtol = 1.0e-11
+    apertures = TP._current_phase_face_apertures!(field)
+    for p in 1:2
+        active = apertures[p]
+        values = flow.velocity[p].interior
+        @test maximum(
+            abs(values[i] - speed[p][f.axis]) for (i, f) in pairs(mesh.faces)
+                if active[i] > 0
+        ) < 1.0e-10
+    end
+    return
+end
+
+@testset "Aperture Reynolds transport" begin
+    for method in (FluxMimeticProjection(), GeometricMimeticProjection())
+        @testset "$(typeof(method))" begin
+            a, b = moving_drop(method, 1000), moving_drop(method, 0.001)
+            @test sample(a, KineticEnergy()) ≈ sample(b, KineticEnergy()) atol = 1.0e-13
+            if method isa FluxMimeticProjection
+                @testset "Moving wet endpoints" moving_endpoints(a)
+            end
+            crossing(method)
+            closed_drop(method)
+        end
+    end
+    @testset "Flux MM with integrated-arc curvature (swapped = $swap)" for swap in (false, true)
+        static_drop(swap)
+    end
+    replay_drop()
+    @testset "Midpoint stress at disparate mass scales" mixed_scale_stress()
+    @testset "Flux MM on changing wet support" begin
+        changing_mesh()
+        submerged_bed()
+        closing_pocket()
+        moving_sliver()
+        thin_sheet()
+        @testset "Folded film in phase $p" for p in 1:2
+            folded_film(p)
+        end
+        oblique_slip(false)
+        oblique_slip(true)
+    end
+end
+end

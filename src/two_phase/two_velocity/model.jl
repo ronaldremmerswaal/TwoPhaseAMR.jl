@@ -16,7 +16,7 @@ struct TwoVelocityModel{
     function TwoVelocityModel(pressure_projection, interphase_drag = InterphaseDrag())
         pressure_projection isa AbstractTwoVelocityProjection || throw(
             ArgumentError(
-                "pressure_projection must be a CMDGFMProjection()",
+                "pressure_projection must be an AbstractTwoVelocityProjection",
             ),
         )
         _check_interphase_drag(interphase_drag)
