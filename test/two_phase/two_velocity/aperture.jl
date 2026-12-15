@@ -97,19 +97,24 @@ function crossing(method)
     return
 end
 
-function closed_drop(method)
-    # The sampled jump on an off-centre ellipse need not have zero resultant.
-    # It must not drive the far field before the pressure projection.
+function elliptical_drop(method, density)
     mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true))
     field = InterfaceField(
         mesh, (x, y) -> hypot((x - 0.487) / 1.3, (y - 0.507) * 1.2) - 0.3;
         lipschitz = 1.2
     )
     physics = TwoPhase(
-        field; density = (1.0, 0.001), dynamic_viscosity = (0.0, 0.0),
+        field; density, dynamic_viscosity = (0.0, 0.0),
         surface_tension = 1.0
     )
-    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(method))
+    return FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(method))
+end
+
+function closed_drop(method)
+    # The sampled jump on an off-centre ellipse need not have zero resultant.
+    # It must not drive the far field before the pressure projection.
+    flow = elliptical_drop(method, (1.0, 0.001))
+    mesh = flow.interface.mesh
     phase, model = flow.workspace.two_phase, flow.system.two_phase
     state = TP._two_velocity_flow_workspace!(phase, model)
     op = TP._aperture_operator!(state)
@@ -129,6 +134,34 @@ function closed_drop(method)
     stats = step!(flow, dt)
     @test sample(flow, KineticEnergy()) > 1.0e-14
     return @test sample(flow, LinearMomentum()) ≈ expected + collect(stats.momentum_change) atol = 1.0e-14
+end
+
+function capillary_density_limit()
+    # Unlike a circle, the ellipse has a nonconstant Laplace jump, so
+    # pressure cannot cancel the entire impulse from rest.
+    dt, tol = 0.001, 1.0e-11
+    ref = elliptical_drop(FluxMimeticProjection(), (1.0, 1.0))
+    liquid = elliptical_drop(FluxMimeticProjection(), (nextfloat(1.0), 1.0))
+    gas = elliptical_drop(FluxMimeticProjection(), (1.0, nextfloat(1.0)))
+    # The first step tests the transposed load from rest. The second also
+    # exercises donor selection with the nonuniform capillary velocity.
+    for _ in 1:2
+        for flow in (ref, liquid, gas)
+            step!(flow, dt; tolerance = tol)
+        end
+        apertures = TP._current_phase_face_apertures!(ref.interface)
+        for p in 1:2
+            # Compare the same wet faces, never the dry NaN slots.
+            wet = apertures[p] .> 0
+            u = ref.velocity[p].interior[wet]
+            # Allow projection error amplified in individual wet traces,
+            # while requiring a capillary signal well above that error.
+            @test norm(u, Inf) > 1000tol
+            @test norm(liquid.velocity[p].interior[wet] - u, Inf) <= 100tol
+            @test norm(gas.velocity[p].interior[wet] - u, Inf) <= 100tol
+        end
+    end
+    return
 end
 
 function static_drop(swap)
@@ -316,6 +349,34 @@ function mixed_scale_stress()
     delta, _ = TP._wet_krylov!(work, A, rhs, B, true, 50)
     @test norm(rhs - (M + K) * delta, Inf) <= sqrt(eps()) * norm(rhs, Inf)
     return @test delta[1] ≈ 1.0
+end
+
+# At wall contact a single reconstructed velocity can dominate the mass
+# matrix. The three contributions to Mδ cancel almost completely; checking
+# against a rounded (M + K) would lose the weak modes before the solve.
+function cancelling_stress()
+    mesh = BlockTreeMesh(; block_size = (8, 8), periodic = (true, true))
+    solver = TP.ApertureSolver(InterfaceField(mesh), (1000.0, 1.0), FluxMimeticProjection())
+    work = TP._WetSolvers(solver)
+    v = work.pressure.viscous
+    for a in (v.face_sum, v.face_stress, v.drag, v.product)
+        fill!(resize!(a, 4), 0.0)
+    end
+    trace = TP._WetStress(collect(1:4), zeros(Int, 4), collect(1:4), ones(4), Int[], Int[])
+    q = [1.0, 0.21, -1.0, 0.0]
+    M = sparse(6.0e5 * q * q' + 2.0^-18 * I)
+    K = spdiagm(0 => 1.0e-9 .* [1, 7, 1, 1])
+    A = TP._WetViscous(M, K, 1.0, trace, v)
+    append!(work.pressure.assembly.band, 1:3)
+    append!(work.pressure.assembly.diagonal, diag(M))
+    B = TP._wet_viscous_block!(work, A)
+    rhs = [1.28e-9, -2.0e-12, 9.0e-12, 6.0e-8]
+    delta, _ = TP._wet_krylov!(work, A, rhs, B, true, 500)
+    H = BigFloat.(Matrix(M)) + BigFloat.(Matrix(K))
+    r = rhs - H * delta
+    @test norm(r, Inf) <= sqrt(eps()) * norm(rhs, Inf)
+    @test all(abs.(r) .<= 64eps() .* (abs.(rhs) + abs.(H) * abs.(delta)))
+    return @test abs(dot(delta, r)) <= sqrt(eps()) * dot(delta, rhs)
 end
 
 # Cropped gas fractions from the V=2 drop impact. Two adjacent traces on
@@ -570,6 +631,38 @@ function grazing_carrier()
     return @test abs(z[1][f]) <= s.apertures[f] * mesh.faces[f].area
 end
 
+# At (4, 3) the averaged apertures are 1/2 except on the left (1/2 - 1/256).
+# The closing normal is tiny but the tangential moments do not cancel:
+# enforcing symmetry alone puts the pressure point almost 64 cells away.
+function folded_apertures()
+    mesh = BlockTreeMesh(; base_mesh = (4, 4), block_size = (4, 4), periodic = (true, true))
+    field = InterfaceField(mesh; init = 0.5)
+    a = interior(field.fraction, 1)
+    a[1, 1] = 1
+    a[3, 3] -= 1 / 64
+    a[4, 2] += 1 / 32
+    density = (1000.0, 1.0)
+    op = TP.WetProjection.assemble(field; density)
+    @test isposdef(op.M)
+    h = 1 / 4
+    f = only(findall(face -> face.center == (3.5h, 2h), mesh.faces))
+    c = op.s.topology.face_cells[2, f]
+    Q = op.s.Q[(4c - 3):(4c), :]
+    # The local fit averages opposing normals. A unit bottom trace should
+    # cost less than translating two full cells of its phase at unit speed.
+    @test opnorm(Q, Inf) <= 1
+    for p in 1:2
+        i = f + (p - 1) * length(mesh.faces)
+        @test 0 < op.metric.M[i, i] < 2density[p] * h^2
+    end
+    speed = [0.6, -0.8]
+    u = op.s.Z * speed
+    result = TP.WetProjection.project(op, u)
+    # Allow round-off in the direct solve amplified by the density ratio.
+    tol = 64eps() * maximum(density) / minimum(density)
+    return @test Q * result.u ≈ [speed; speed] atol = tol
+end
+
 function folded_film(film)
     n = 16
     h = 1 / n
@@ -693,11 +786,15 @@ end
             closed_drop(method)
         end
     end
+    @testset "Flux MM capillary response at equal densities" capillary_density_limit()
     @testset "Flux MM with integrated-arc curvature (swapped = $swap)" for swap in (false, true)
         static_drop(swap)
     end
     replay_drop()
-    @testset "Midpoint stress at disparate mass scales" mixed_scale_stress()
+    @testset "Midpoint stress at disparate mass scales" begin
+        mixed_scale_stress()
+        cancelling_stress()
+    end
     @testset "Flux MM on changing wet support" begin
         changing_mesh()
         submerged_bed()
@@ -708,6 +805,7 @@ end
             grazing_slip(axis)
         end
         @testset "Grazing slip carrier" grazing_carrier()
+        @testset "Local inertia on a folded interface" folded_apertures()
         @testset "Folded film in phase $p" for p in 1:2
             folded_film(p)
         end

@@ -349,6 +349,29 @@ function mul!(y, A::_WetViscous, x, α = 1.0, β = 0.0)
     return _wet_stress_add!(y, A, x, α * A.half)
 end
 
+# Near a closing aperture the individual inertial impulses can dwarf
+# both b and the stress. Accumulate b - M*x with a compensated dot product
+# per row (Ogita, Rump & Oishi, Dot2). FMA recovers the product error and
+# TwoSum the scatter error. The increment itself stays in working precision.
+function _wet_viscous_residual!(r, A, x)
+    M = A.mass
+    low = A.work.product  # shared zero-on-entry/exit column scratch
+    for j in eachindex(x), k in nzrange(M, j)
+        i = rowvals(M)[k]
+        a = -nonzeros(M)[k]
+        p = a * x[j]
+        s = r[i] + p
+        z = s - r[i]
+        low[i] += ((r[i] - (s - z)) + (p - z)) + fma(a, x[j], -p)
+        r[i] = s
+    end
+    for i in eachindex(r)
+        r[i] += low[i]
+        low[i] = 0.0
+    end
+    return _wet_stress_add!(r, A, x, -A.half)
+end
+
 # Accumulate one column only for the band factor and componentwise error
 # check. A row can occur more than once; consume and clear it on first use.
 function _wet_viscous_column!(A, j)
@@ -479,6 +502,8 @@ function _wet_iterations!(work, k, A, rhs, B, limit)
     # refinement is still possible, as well as checking the light phase.
     target = A isa _WetViscous ? sqrt(eps()) * norm(rhs, Inf) : Inf
     defect = initial
+    previous = Inf
+    compensated = false
     while iterations < limit
         # Refine the measured residual instead of driving a Krylov
         # recurrence below its own attainable accuracy.
@@ -491,11 +516,25 @@ function _wet_iterations!(work, k, A, rhs, B, limit)
         iterations += k.stats.niter
         x .+= k.x
         copyto!(r, rhs)
-        mul!(r, A, x, -1.0, 1.0)
+        if A isa _WetViscous && compensated
+            _wet_viscous_residual!(r, A, x)
+        else
+            mul!(r, A, x, -1.0, 1.0)
+        end
+        # Keep ordinary refinement until the measured momentum defect
+        # stalls above target. Then improve only the residual arithmetic,
+        # not the PCG product, preconditioner or stopping criteria.
+        momentum = A isa _WetViscous ? norm(r, Inf) : 0.0
+        if A isa _WetViscous && !compensated && momentum > target && momentum >= previous
+            compensated = true
+            _wet_viscous_residual!(copyto!(r, rhs), A, x)
+            momentum = norm(r, Inf)
+        end
+        previous = momentum
         # Check the recomputed residual in velocity units: a raw momentum
         # norm can hide a large error in a light or vanishing phase.
         defect = norm(ldiv!(k.x, B, r), Inf)
-        if !(A isa _WetViscous) || norm(r, Inf) <= target
+        if momentum <= target
             isfinite(initial) && defect <= 64eps() * initial && return x, iterations
             _wet_backward_ok!(k.x, A, x, rhs, r) && return x, iterations
         end

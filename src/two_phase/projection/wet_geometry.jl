@@ -249,7 +249,11 @@ function cell_segments!(segments, faces, s, c, cap)
             return s.solid.centroid_x[c], s.solid.centroid_y[c], 0.0, 0.0
         end
     end
-    return TP._mimetic_pressure_point(segments, cap, fluid)
+    # Nearly cancelling aperture normals can put the symmetry line many
+    # cells away. G may still be positive, but Q = G⁻¹Rᵀ then extrapolates
+    # the face data and its error enters the VOF inertia quadratically.
+    # Choose the local point before forming both Rwet and the fitted block.
+    return TP._mimetic_pressure_point(segments, cap, fluid; require_local = true)
 end
 
 # A missing component has no local moment. Use the best same-phase trace

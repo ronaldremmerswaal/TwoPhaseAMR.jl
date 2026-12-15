@@ -134,9 +134,10 @@ function _aperture_viscous_step!(u, op, model, phase, dt, work, limit)
     end
     stats.initial_l2 = norm(rhs)
     stats.initial_linf = stats.residual_scale = norm(rhs, Inf)
-    mul!(rhs, A, delta, -1.0, 1.0)
-    stats.final_l2 = norm(rhs)
-    stats.final_linf = norm(rhs, Inf)
+    # Report the same measured residual that certified the increment.
+    residual = isnothing(work) ? mul!(rhs, A, delta, -1.0, 1.0) : work.residual
+    stats.final_l2 = norm(residual)
+    stats.final_linf = norm(residual, Inf)
     stats.target_linf = sqrt(eps()) * stats.residual_scale
     stats.converged = stats.final_linf <= stats.target_linf
     stats.converged || error(_solver_failure_message("aperture diffusion", stats, sqrt(eps())))
@@ -195,10 +196,10 @@ function _aperture_potentials(s, model)
     return psi, H
 end
 
-# Common pressure pairs with actual transported volume. Book the difference
-# on the intrinsic phase velocities so a pressure correction on a pure
-# heavy face cannot apply an unscaled capillary impulse to a light sliver.
-# The two maps coincide on the geometric method's Cartesian traces.
+# Common pressure tests the volume carrier C. For relative capillary work
+# the common density tests C and only the excess tests the intrinsic lift L:
+# R = (ρmin C + (ρmax - ρmin) L) / ρmax. Use R for donor selection and R'
+# for the load. Geometric's Cartesian traces already have C = L.
 function _aperture_pressure_rhs(op, model, u, unresolved, hydro)
     s = op.s
     field = model.interface
@@ -209,13 +210,33 @@ function _aperture_pressure_rhs(op, model, u, unresolved, hydro)
     gx, gy = model.gravity
     rho_l, rho_g = model.density
     split = rho_l != rho_g
-    speed = split || !tension ? u : _aperture_apply(op.carrier, u, op.slots)
+    blend = tension && split && model.pressure_projection isa FluxMimeticProjection
+    lo, hi = minmax(rho_l, rho_g)
+    # Compute both weights directly, avoiding 1 - lo/hi near equal density.
+    shared, excess = blend ? (lo / hi, (hi - lo) / hi) : (0.0, 1.0)
+    # Each donor reads only its own face. Reuse the trace for the force,
+    # overwriting both entries even on dry and unresolved faces.
+    corrected = tension && (!split || blend)
+    force = corrected ? _aperture_apply(op.carrier, u, op.slots) : zeros(2nf)
+    if blend
+        # Apply L without a gather: identified normals take both traces
+        # from the liquid slot, including unsupported mixed fragments.
+        for i in op.slots
+            force[i] = shared * force[i] + excess * u[i]
+        end
+        for f in op.shared
+            force[nf + f] = shared * force[nf + f] + excess * u[f]
+        end
+    end
+    speed = corrected ? force : u
     velocity = ((; interior = view(speed, 1:nf)), (; interior = view(speed, (nf + 1):2nf)))
-    force = zeros(2nf)
     booked = split ? zeros(length(u)) : nothing
     for (f, face) in pairs(s.mesh.faces)
         al, ag = liquid[f], gas[f]
-        iszero(al + ag) && continue
+        if iszero(al + ag)
+            force[f] = force[nf + f] = 0.0
+            continue
+        end
         m, p = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
         # Across a split side or a solid chord the two pressure points need
         # not lie on a face normal. Use the same signed pressure difference
@@ -250,12 +271,13 @@ function _aperture_pressure_rhs(op, model, u, unresolved, hydro)
         resolved = (iszero(al) || isfinite(Jl)) && (iszero(ag) || isfinite(Jg))
         if !resolved
             unresolved[] += 1
+            force[f] = force[nf + f] = 0.0
             hydro || continue
             Jl = Jg = 0.0
         elseif iszero(ag)
-            force[f] = al * Jl
+            force[f], force[nf + f] = al * Jl, 0.0
         elseif iszero(al)
-            force[nf + f] = ag * Jg
+            force[f], force[nf + f] = 0.0, ag * Jg
         elseif tension
             bl, bg = _mimetic_booked_carriers(field, face, velocity, f, al, ag, model.density)
             Jh = face.area * (H[m] - H[p])
@@ -271,10 +293,10 @@ function _aperture_pressure_rhs(op, model, u, unresolved, hydro)
         end
         if split && isfinite(Jl) && isfinite(Jg) && ((tension && resolved) || (al > 0 && ag > 0))
             common = rho_l > rho_g ? Jg : Jl
-            booked[f] = force[f] - al * common
-            booked[nf + f] = force[nf + f] - ag * common
-            force[f] = al * common
-            force[nf + f] = ag * common
+            cl, cg = al * common, ag * common
+            dl, dg = force[f] - cl, force[nf + f] - cg
+            booked[f], booked[nf + f] = excess * dl, excess * dg
+            force[f], force[nf + f] = cl + shared * dl, cg + shared * dg
         end
     end
     rhs = op.carrier' * force

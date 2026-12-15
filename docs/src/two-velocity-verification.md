@@ -142,6 +142,22 @@ surface-tension load without subtracting a domain mean. Even on a periodic
 domain its discrete resultant can be nonzero. Distinguish that impulse from
 momentum changes in transport or projection.
 
+For capillary work, Flux MM tests the common pressure load with the
+corrected volume carrier. It tests the relative load with a density-weighted
+combination of that carrier and the intrinsic velocity: the carrier's weight
+is the lighter density divided by the heavier density. The same combination
+selects the upwind donors and, by transposition, distributes the relative
+load. This avoids changing the work map abruptly at equal density. The
+upwind decision can still change when a velocity changes sign.
+
+In a folded interface the wetted face normals can almost cancel. The
+symmetry condition can then place the pressure point far outside the cell
+even when the Gram matrix is positive. Flux MM uses the local side data
+instead if that point is more than 1.5 cell widths from the centre, before
+forming both the pressure moments and the velocity reconstruction. This
+can require a fitted block. It does not change the transported VOF fraction
+or the point selection in `MimeticProjection`.
+
 Flux MM keeps both phase impulses until a common normal is imposed. Besides
 grid-line interfaces, `film_normals` counts pairs sharing a normal because the
 local interface is unresolved. A phase must occupy at least half the square
