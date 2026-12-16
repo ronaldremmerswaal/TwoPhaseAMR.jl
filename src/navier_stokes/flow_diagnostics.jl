@@ -188,7 +188,14 @@ function _print_physics_summary(io::IO, flow::FlowSimulation)
     _summary_property(io, "dynamic viscosity", viscosity)
     _summary_property(io, "boundary", nameof(typeof(solver.boundary)))
     aperture = flow.velocity isa TwoPhaseVelocity && model.pressure_projection isa AbstractApertureProjection
-    _summary_property(io, "advection", aperture ? "centred Reynolds (linearly implicit)" : nameof(typeof(solver.options.advection.scheme)))
+    advection = if !aperture
+        nameof(typeof(solver.options.advection.scheme))
+    elseif model.pressure_projection isa FluxMimeticProjection
+        "SymmetryPreserving (centred Reynolds, linearly implicit)"
+    else
+        "centred Reynolds (linearly implicit)"
+    end
+    _summary_property(io, "advection", advection)
     _summary_property(io, "embedded geometry", !isnothing(solver.geometry))
     isnothing(model) && return nothing
     _summary_property(io, "surface tension", model.sigma)

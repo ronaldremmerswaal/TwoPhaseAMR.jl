@@ -1101,9 +1101,80 @@ interpolation of the staggered fraction at a split coarse cut side, to
 $2\times10^{-13}$; the geometric side fractions miss by $1\times10^{-1}$).
 \end{implnote}
 
+\section{A symmetry-preserving staggered step}\label{sec:momentum:sp}
+For two-phase momentum, \apitype{SymmetryPreserving} replaces the two
+explicit velocity updates by a single linearly implicit update per
+component and transported field. Neither geometric volume sweep changes.
+Write $J_{ij}=-J_{ji}$ for the integrated mass flux from staggered volume
+$i$ to $j$. Use exactly the algebraic averages of the phase fluxes
+of~\cref{sec:momentum:dual}. For one velocity sum the two density-weighted
+fluxes; for two velocities use each separately. Denote the corresponding
+staggered masses before and after both sweeps by $m_i^0,m_i^1$.
+
+Let $B$ contain all mixed or changing volumes, including appearing and
+disappearing phase supports. With old and new velocities $u_i,v_i$ set
+$y_i=v_i$ on $B$ and $y_i=(u_i+v_i)/2$ elsewhere. This chooses a time
+trace, not a spatial interpolant. For each phase whose \emph{final}
+staggered fraction at either end of the connection is below $\minfracval$,
+use CTU as in~\cref{eq:momentum:ctu-exchange}. Each signed partial mass
+$q$ contributes $q(y_i+y_j)/2+|q|(y_i-y_j)/2$, equal to $q$ times its
+donor trace. Let $D_{ij}=D_{ji}$ sum $|q|$ over just these contributions.
+The other phases contribute centred impulses. Thus
+\begin{equation}\label{eq:momentum:sp}
+ m_i^1v_i-m_i^0u_i+\frac12\sum_j
+ \big[J_{ij}(y_i+y_j)+D_{ij}(y_i-y_j)\big]=S_i z_i,
+ \qquad S_i=m_i^1-m_i^0+\sum_j J_{ij}.
+\end{equation}
+The measured mass residual includes dilation and snapping. A gain
+$S_i>0$ with old mass carries $z_i=u_i$; otherwise $z_i=y_i$.
+No old velocity is needed at birth. To see the role of CTU, consider a
+newly occupied phase volume with incoming mass $I$ and outgoing mass $O$.
+Subtract its mass balance times $y_i$ from~\cref{eq:momentum:sp}.
+Centring gives the diagonal $(I-O)/2$, which can be arbitrarily small
+compared with either flux. With CTU the outgoing terms cancel and
+$I y_i=\sum_{q<0}|q| y_{\mathrm{donor}(q)}$.
+This row averages incoming traces, not necessarily old velocities.
+The explicit outflow limiter is not used in this implicit equation.
+
+A volume empty at both times can carry a through-flux during the split
+sweeps. In order of graph distance from the support, average incoming
+donor traces from the preceding layer with weights $(D_{ij}-J_{ij})/2$.
+This gives the same one-corner transfer as the limit $m_i^1\downarrow0$;
+using both incoming and outgoing masses would not. If no such donor exists
+for a residual flux, use the absolute transferred masses in that layer.
+Test the balances of the empty rows by the transpose
+of this same extension. A disconnected empty component contributes no
+impulse. This reduction reproduces constants and retains the work test
+by $y$, without imposing a constraint on the supported velocities from
+an arbitrarily small through-flux.
+
+For closed transport, each connection carries one impulse even across
+a change of time rule. Summation gives a momentum change of
+$\sum_i S_i z_i$. Testing by $y_i$ turns the contribution of edge $ij$
+into $[J_{ij}(y_i^2-y_j^2)+D_{ij}(y_i-y_j)^2]/2$. Substituting the
+mass balance and counting each connection once gives
+\[
+ \frac12\sum_i\bigl(m_i^1v_i^2-m_i^0u_i^2\bigr)
+ =\sum_i S_i y_i(z_i-y_i/2)-\frac12\sum_{i\in B}m_i^0(v_i-u_i)^2
+ -\frac12\sum_{\{i,j\}}D_{ij}(y_i-y_j)^2 .
+\]
+In the absence of mass sources, the centred midpoint bulk is energy
+conserving. The two losses come separately from the terminal time trace
+and the spatial CTU exchange. These are staggered
+transport identities, before boundary enforcement, forces or projection;
+they are not identities in the non-diagonal inertia of Flux MM.
+
+\begin{implnote}
+\srcsym{src/two_phase/symmetry_preserving.jl}{_symmetric_system!}
+uses both completed directional flux arrays.
+\testsym{test/two_phase/symmetry_preserving.jl}{Changing support, mixed traces and a density jump}
+checks the switch and \testsym{test/two_phase/symmetry_preserving.jl}{Split corner through-flow and WY source work}
+checks the mass residual and the extension.
+\end{implnote}
+
 \section{Which flux on which dual face}\label{sec:momentum:flux-rules}
-The face state of a dual face depends on the transport, on the kind of the
-dual face and, in two phases, on the staggered fractions next to it.
+For the explicit schemes the face state of a dual face depends on the transport,
+on the kind of the dual face and, in two phases, on the staggered fractions next to it.
 \Cref{tab:momentum:flux-rules} collects the rules and \cref{fig:momentum:rules}
 shows them on a walled composite mesh; in detail:
 \begin{sloppypar}

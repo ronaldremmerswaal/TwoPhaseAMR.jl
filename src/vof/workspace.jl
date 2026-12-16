@@ -1,3 +1,21 @@
+# One lazily allocated linear solve, shared by both staggered components
+# and (for intrinsic momentum) both phases. Rebuild transit links each solve.
+mutable struct _SymmetricMomentumScratch{T}
+    inertia::Vector{T}
+    scale::Vector{T}
+    rhs::Vector{T}
+    solution::Vector{T}
+    residual::Vector{T}
+    trace::Vector{T}
+    dissipation::Vector{T}
+    level::Vector{Int}
+    transit::Vector{Int}
+    parent_offsets::Vector{Int}
+    parents::Vector{Int}
+    parent_weights::Vector{T}
+    krylov::Union{Nothing, Krylov.GmresWorkspace{T, T, Vector{T}}}
+end
+
 """
     WYAdvectionWorkspace(interface; ctu_threshold=0.5)
 
@@ -51,6 +69,7 @@ mutable struct WYAdvectionWorkspace{T, M <: BlockTreeMesh, F}
     const column_rates::Vector{T}
     const ctu_threshold::T
     const diagnostics::PhaseFluxDiagnostics{T}
+    symmetric_momentum::Union{Nothing, _SymmetricMomentumScratch{T}}
 end
 function WYAdvectionWorkspace(
         field::InterfaceField{T, M};
@@ -80,7 +99,7 @@ function WYAdvectionWorkspace(
         [block.key for block in mesh.blocks],
         zeros(Int32, nblocks(mesh) * mesh.block_size[2]), Int[], T[], T[],
         threshold,
-        PhaseFluxDiagnostics(T),
+        PhaseFluxDiagnostics(T), nothing,
     )
 end
 

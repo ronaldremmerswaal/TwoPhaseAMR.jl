@@ -7,9 +7,10 @@ struct _DefaultAdvection end
                      amr_interface_scheme=default_amr_interface_scheme(scheme))
 
 Staggered momentum-advection choices for a Navier--Stokes system.
-Leave both schemes unset for `FluxMimeticProjection` or
-`GeometricMimeticProjection`. These models use their own centred Reynolds
-transport and reject explicit staggered interpolants.
+For two-phase staggered momentum, `scheme=SymmetryPreserving()` selects a
+full-step solve on all connections. `FluxMimeticProjection` uses its own
+centred Reynolds operator and accepts only `SymmetryPreserving()` (also
+its implicit default). Leave both schemes unset for `GeometricMimeticProjection`.
 """
 struct AdvectionOptions{
         S <: AbstractStaggeredAdvectionScheme,

@@ -738,7 +738,7 @@ function folded_film(film)
     return
 end
 
-@testset "Aperture momentum interpolation is not selectable" begin
+@testset "Aperture momentum scheme selection" begin
     mesh = BlockTreeMesh(; block_size = (8, 8), periodic = (true, true))
     field = InterfaceField(mesh, (x, y) -> hypot(x - 0.5, y - 0.5) - 0.25; lipschitz = 1)
     density, dynamic_viscosity = (1.0, 0.1), (0.0, 0.0)
@@ -764,6 +764,16 @@ end
         summary = sprint(io -> print_simulation_summary(io, flow, result))
         @test occursin("centred Reynolds", summary)
         @test !occursin("LaxWendroff", summary)
+        numerics = NavierStokesOptions(; advection = AdvectionOptions(; scheme = SymmetryPreserving()))
+        if method isa FluxMimeticProjection
+            explicit = FlowSimulation(mesh, physics; velocity_model = model, numerics)
+            @test flow.system.options.advection === explicit.system.options.advection
+            @test flow.system.options.advection.scheme isa SymmetryPreserving
+            @test occursin("SymmetryPreserving", summary)
+        else
+            @test_throws ArgumentError FlowSimulation(mesh, physics; velocity_model = model, numerics)
+            @test !occursin("SymmetryPreserving", summary)
+        end
     end
     for method in (CMDGFMProjection(), MimeticProjection())
         system = NavierStokesSystem(

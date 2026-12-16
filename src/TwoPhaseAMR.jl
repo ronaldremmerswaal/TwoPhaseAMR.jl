@@ -47,7 +47,7 @@ export InstabilityRefinementIndicator
 export AbstractSurfaceTensionMethod, CSF, CGFM
 export surface_tension!, gravity!, mixture_density
 export VariableStaggeredDiffusionOperator, dynamic_viscosity
-export AbstractStaggeredAdvectionScheme, Upwind, Centred, LaxWendroff
+export AbstractStaggeredAdvectionScheme, Upwind, Centred, LaxWendroff, SymmetryPreserving
 export Fromm, Minmod, MonotonizedCentral, VanLeer, Superbee
 export default_amr_interface_scheme
 export StaggeredAdvectionWorkspace, StaggeredVelocityAdvectionWorkspace
@@ -196,6 +196,8 @@ include("two_phase/two_velocity/momentum_workspace.jl")
 include("two_phase/two_velocity/velocity_fields.jl")
 include("two_phase/two_velocity/interface_transport.jl")
 include("two_phase/two_velocity/transport_geometry.jl")
+# two_phase
+include("two_phase/symmetry_preserving.jl")
 # two_phase/projection
 include("two_phase/projection/methods.jl")
 include("two_phase/projection/common.jl")

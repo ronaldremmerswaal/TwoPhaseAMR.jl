@@ -887,6 +887,17 @@ tests = [
 ]
 check = "two_velocity_momentum_check"
 [[claims]]
+label = "eq:momentum:sp"
+sources = [
+  { file = "src/two_phase/symmetry_preserving.jl", symbol = "_symmetric_system!" },
+  { file = "src/two_phase/symmetry_preserving.jl", symbol = "_symmetric_fluctuation!" },
+  { file = "src/two_phase/phase_face_transport.jl", symbol = "_phase_dual_flux" }
+]
+tests = [
+  { file = "test/two_phase/symmetry_preserving.jl", testset = "Changing support, mixed traces and a density jump" },
+  { file = "test/two_phase/symmetry_preserving.jl", testset = "Split corner through-flow and WY source work" }
+]
+[[claims]]
 label = "eq:momentum:cell-scalar"
 sources = [
   { file = "src/operators/advection/cell_advection.jl", symbol = "advect!" },
@@ -2629,6 +2640,7 @@ check = "solv_cmdgfm_cases"
 "src/two_phase/stepping.jl" = { class = "orchestration", chapters = ["ch:overview", "ch:vof-transport", "ch:momentum-transport", "ch:forces", "ch:viscosity", "ch:stability-accuracy"] }
 "src/two_phase/forces.jl" = { class = "equation", chapters = ["ch:interface", "ch:forces", "ch:projection"] }
 "src/two_phase/momentum_workspace.jl" = { class = "equation", chapters = ["ch:momentum-transport"] }
+"src/two_phase/symmetry_preserving.jl" = { class = "equation", chapters = ["ch:momentum-transport"] }
 "src/two_phase/phase_face_fields.jl" = { class = "equation", chapters = ["ch:vof-transport", "ch:momentum-transport"] }
 "src/two_phase/phase_face_transfer.jl" = { class = "equation", chapters = ["ch:amr-criteria-transfer"] }
 "src/two_phase/phase_face_transport.jl" = { class = "equation", chapters = ["ch:momentum-transport"] }

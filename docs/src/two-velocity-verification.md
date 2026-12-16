@@ -133,9 +133,10 @@ late speed: a ratio of two near-zero peaks is ill-conditioned.
 `intrinsic_divergence` in the projection statistics measures the uncorrected
 aperture flux. The momentum update centres unchanged independent masses;
 the coupled interface band and changing masses use the dissipative terminal
-trace. This is a linear solve even in the bulk. Explicit `scheme` or
-`amr_interface_scheme` settings are rejected for both aperture projections;
-the geometric volume sweeps remain explicit. The energy identity
+trace. This is a linear solve even in the bulk. For Flux MM the only
+accepted scheme is `SymmetryPreserving()`, also the default. Leave both
+`scheme` and `amr_interface_scheme` unset for Geometric MM. The geometric
+volume sweeps remain explicit. The energy identity
 is semi-discrete, not a fully discrete conservation claim. `KineticEnergy`
 includes the internal modes. Both aperture methods apply the sampled
 surface-tension load without subtracting a domain mean. Even on a periodic

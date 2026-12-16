@@ -180,18 +180,24 @@ function PhaseFaceScalar{Axis}(interface::InterfaceField{T, M}; liquid = 1, gas 
     )
 end
 
-@inline _phase_dual_flux(face, schedule::UniformDualAdvectionSchedule, flux, mesh) =
-    (
-    flux[face.flux_a] / mesh.faces[face.flux_a].area +
-        flux[face.flux_b] / mesh.faces[face.flux_b].area
-) * face.area / 2
-@inline function _phase_dual_flux(face, schedule::AMRDualAdvectionSchedule, flux, mesh)
-    result = zero(eltype(flux))
-    for k in face.first_weight:(face.first_weight + face.weight_count - 1)
-        result += schedule.flux_weights[k] * flux[schedule.flux_indices[k]]
-    end
-    return result
+# Signed volume and total variation of the same partial transfers. Keep the
+# original net-flux evaluation order even when CTU needs both moments.
+@inline function _phase_dual_flux_moments(face, ::UniformDualAdvectionSchedule, flux, mesh)
+    a = flux[face.flux_a] / mesh.faces[face.flux_a].area
+    b = flux[face.flux_b] / mesh.faces[face.flux_b].area
+    return (a + b) * face.area / 2, (abs(a) + abs(b)) * face.area / 2
 end
+@inline function _phase_dual_flux_moments(face, schedule::AMRDualAdvectionSchedule, flux, mesh)
+    result = magnitude = zero(eltype(flux))
+    for k in face.first_weight:(face.first_weight + face.weight_count - 1)
+        partial = schedule.flux_weights[k] * flux[schedule.flux_indices[k]]
+        result += partial
+        magnitude += abs(partial)
+    end
+    return result, magnitude
+end
+@inline _phase_dual_flux(face, schedule, flux, mesh) =
+    first(_phase_dual_flux_moments(face, schedule, flux, mesh))
 @inline _phase_dual_volume(schedule::UniformDualAdvectionSchedule, i) = schedule.volume
 @inline _phase_dual_volume(schedule::AMRDualAdvectionSchedule, i) = schedule.volumes[i]
 

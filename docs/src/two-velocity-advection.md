@@ -102,8 +102,12 @@ single rule that removes wisps and determines activity.
 ## Compatible staggered scalars and phase momentum
 
 The same centred phase-volume fluxes are algebraically interpolated onto each
-staggered dual grid. For phase ``\pi`` and one velocity component, the local
-conservative update is
+staggered dual grid. For momentum, [`SymmetryPreserving`](@ref) uses the
+[full-step momentum solve](navier-stokes.md#Symmetry-preserving-momentum-transport)
+instead of the split update below. It chooses CTU per phase using the final
+staggered fractions and leaves passive scalars on their default split
+schemes. For phase ``\pi`` and one velocity component, the
+local conservative split update is
 
 ```math
 (C_f^\pi u_f^\pi)^{[k+1]}

@@ -63,6 +63,7 @@ diagnostics, or observer events.
 | Choice | Configure on | Values | Default |
 | --- | --- | --- | --- |
 | velocity formulation | `FlowSimulation` | `OneVelocityModel()`, `TwoVelocityModel(...)` | one velocity |
+| staggered momentum | `AdvectionOptions` | explicit interpolants or `SymmetryPreserving()` | `LaxWendroff()` with `MonotonizedCentral()` at AMR connections |
 | surface-tension force | `SurfaceTension` | `CGFM()`, `CSF()` | CGFM |
 | curvature estimate | `InterfaceField` | `:lhf`, `:integrated_arc` | `:lhf` |
 | two-velocity projection | `TwoVelocityModel` | `CMDGFMProjection()`, `MimeticProjection()`, `FluxMimeticProjection()`, `GeometricMimeticProjection()` | CMDGFM |
@@ -74,10 +75,13 @@ Surface-tension force selection applies to either velocity model. A liquid/gas
 velocity tuple is rejected by `OneVelocityModel` instead of silently changing
 the formulation.
 The experimental [aperture methods](two-velocity-verification.md#Experimental-aperture-methods)
-select momentum transport as well as pressure projection. Omit `scheme`
-and `amr_interface_scheme` for both: even an explicit `LaxWendroff()` is
-rejected because these models use centred Reynolds transport. Neither
-changes the curvature method selected on the interface.
+select momentum transport as well as pressure projection. Flux MM accepts
+only [`SymmetryPreserving`](@ref), its default, and uses its own centred
+Reynolds operator. Omit both `scheme` and `amr_interface_scheme` for
+Geometric MM. Neither changes the curvature method selected on the interface.
+For staggered one-velocity, CMDGFM and mimetic two-velocity flow, opt into
+[the full-step momentum solve](navier-stokes.md#Symmetry-preserving-momentum-transport)
+with `numerics=NavierStokesOptions(advection=AdvectionOptions(scheme=SymmetryPreserving()))`.
 
 A nonnegative number is shorthand for the default conservative ghost-fluid
 choice: `surface_tension=0.05` is equivalent to
