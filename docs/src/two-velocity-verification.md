@@ -69,10 +69,24 @@ julia --project=benchmark -t 1 benchmark/two_velocity/run.jl --methods=flux_mime
 
 Both use the actual centred WY sweeps for mass, and transport momentum in
 the non-diagonal inertia used for projection. Flux MM changes the velocity
-passed to WY to reproduce the affine pressure work. It splits a given
-volume correction between the phases by minimizing the aperture-weighted
-kinetic cost. This can change the slip seen by WY, but does not overwrite
-the phase velocities with their transport velocities.
+passed to WY to reproduce the affine pressure work where the local
+reconstruction supports it. This can change the slip seen by WY, but does
+not overwrite the phase velocities with their transport velocities.
+
+Near a fold, the two interface reconstructions can assign opposite phases
+to part of a face. If there is too little fluid to support independent
+motion there, Flux MM checks whether disks tangent to nearby interface
+segments overlap. It discounts repeated readings of a single reliable
+height column. On the estimated contact it uses a common density-weighted
+normal speed for transport and accounts for that change in the pressure
+work. The physical openings, active velocities and inertia stay the same.
+
+Flux MM first chooses the volume correction on each face, then splits
+that rate between the phases. In this split it charges the free fluid
+for moving the displaced contact volume in both neighbouring half-cells.
+This discourages large return speeds through closing openings but does
+not guarantee bounded velocities or continuous changes as the interface
+moves.
 
 Flux MM also removes a **phase circulation** before the split sweeps. On
 an inclined sheet the two tangential velocities can give a large apparent

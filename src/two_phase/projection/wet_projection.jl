@@ -9,6 +9,161 @@ import ..TwoPhaseAMR as TP
 const LocalMetric = TP.WetTransport
 const WG = TP.WetGeometry
 
+# Midpoint in cell coordinates and outward unit normal of a mixed-cell
+# PLIC. Clip the chord along its longer projection, including corner cuts.
+function contact_chord(field, ref)
+    mx = TP._get(field.normal_x, ref)
+    my = TP._get(field.normal_y, ref)
+    α = TP._get(field.intercept, ref)
+    norm_m = hypot(mx, my)
+    if abs(mx) > abs(my)
+        y = iszero(my) ? 0.0 : (clamp((α - mx / 2) / my, -0.5, 0.5) + clamp((α + mx / 2) / my, -0.5, 0.5)) / 2
+        x = (α - my * y) / mx
+    else
+        x = iszero(mx) ? 0.0 : (clamp((α - my / 2) / mx, -0.5, 0.5) + clamp((α + my / 2) / mx, -0.5, 0.5)) / 2
+        y = (α - mx * x) / my
+    end
+    return (x, y), (mx / norm_m, my / norm_m)
+end
+
+# A common height graph must span the three-column stencil. Estimate
+# the variation of its transverse normal component by |κ| times the
+# distance to the edge of the stencil. Missing curvature gives no credit.
+function graph_coverage(field, ref, transverse, h)
+    sweep = abs(transverse) + 1.5h * abs(TP._get(field.curvature, ref))
+    return sweep < 1 ? TP._height_quality(sqrt(1 - sweep^2)) : 0.0
+end
+
+# Model independent half-columns by opposite-phase tangent disks of
+# half-cell radius. Measure their separation deficit along the candidate
+# face at fixed axial distance, capped by both cells' phase inventories.
+function contact_penetration(field, s, c, ref, n, axis)
+    t, mesh = s.topology, s.mesh
+    h = t.spacing[c]
+    bound = 2min(s.V[c, 1], s.V[c, 2]) / h
+    iszero(bound) && return 0.0
+    midpoint, normal = contact_chord(field, ref)
+    center = TP.cellcenter(mesh, ref.block, ref.i, ref.j)
+    width = 0.0
+    for k in 1:4, g in (t.sides[k, c], t.second[k, c])
+        g > 0 && s.apertures[g] + s.apertures[g + n] > 0 || continue
+        face = mesh.faces[g]
+        if t.face_cells[1, g] == c
+            j, neighbour = t.face_cells[2, g], face.plus
+        else
+            j, neighbour = t.face_cells[1, g], face.minus
+        end
+        H = t.spacing[j]
+        cap = min(bound, 2min(s.V[j, 1], s.V[j, 2]) / H)
+        cap > width || continue
+        if !isnothing(field.geometry)
+            isone(field.geometry.aperture[g]) && isone(TP._get(field.geometry.open_fraction, neighbour)) || continue
+        end
+        other_midpoint, other_normal = contact_chord(field, neighbour)
+        # Two intercepts fitted to one height column need not be distinct
+        # fronts. Check the axis of this neighbour, not the candidate face.
+        d = face.axis
+        if H == h && TP._get(field.reconstruction, ref) == 1 &&
+                TP._get(field.reconstruction, neighbour) == 1 && normal[d] * other_normal[d] > 0
+            cap *= 1 - min(
+                graph_coverage(field, ref, normal[3 - d], h),
+                graph_coverage(field, neighbour, other_normal[3 - d], h)
+            )
+            cap > width || continue
+        end
+        other_center = TP.cellcenter(mesh, neighbour.block, neighbour.i, neighbour.j)
+        dx = TP._wrapped_delta(other_center[1] - center[1], mesh.extent[1], mesh.periodic[1]) + H * other_midpoint[1] - h * midpoint[1]
+        dy = TP._wrapped_delta(other_center[2] - center[2], mesh.extent[2], mesh.periodic[2]) + H * other_midpoint[2] - h * midpoint[2]
+        rx = (h * normal[1] + H * other_normal[1]) / 2
+        ry = (h * normal[2] + H * other_normal[2]) / 2
+        for direction in (-1, 1)
+            sx, sy = dx + direction * rx, dy + direction * ry
+            axial, transverse = axis == 1 ? (sx, sy) : (sy, sx)
+            intrusion = sqrt(max(0.0, ((h + H) / 2)^2 - axial^2)) - abs(transverse)
+            width = max(width, min(cap, intrusion))
+        end
+    end
+    return width
+end
+
+# Half of each disputed strip belongs to each phase in the arithmetic
+# aperture. A half-column of width w needs area w h_cell/2. Count only
+# unsupported width and limit it by the local geometric penetration.
+function contact_width(field, s, f, n)
+    t = s.topology
+    face = s.mesh.faces[f]
+    h = t.area[f]
+    a = TP._face_aperture(field, face, face.minus)
+    b = TP._face_aperture(field, face, face.plus)
+    # Opposite PLIC orientations can disagree at both ends. Measure
+    # liquid from i against gas from j and the reverse independently.
+    tangent = face.axis == 1 ? field.normal_y : field.normal_x
+    opposed = 0 < a < 1 && 0 < b < 1 &&
+        signbit(TP._get(tangent, face.minus)) != signbit(TP._get(tangent, face.plus))
+    i, j = t.face_cells[1, f], t.face_cells[2, f]
+    left = (opposed ? min(a, 1 - b) : max(0.0, a - b)) * h / 2
+    right = (opposed ? min(b, 1 - a) : max(0.0, b - a)) * h / 2
+    support(c, p) = 2s.V[c, p] / t.spacing[c]
+    deficit_left = max(0.0, left - min(support(j, 1), support(i, 2)))
+    deficit_right = max(0.0, right - min(support(i, 1), support(j, 2)))
+    width = min(deficit_left + deficit_right, s.apertures[f] * h, s.apertures[f + n] * h)
+    iszero(width) && return 0.0
+    depth = max(
+        contact_penetration(field, s, i, face.minus, n, face.axis),
+        contact_penetration(field, s, j, face.plus, n, face.axis)
+    )
+    return min(width, depth)
+end
+
+# Displaced contact volume divided by the combined half-cell depth.
+# Use the same split from either cell so cancelling integrated rates
+# cannot induce a pure counterflow.
+function return_width(s, contact, f)
+    t = s.topology
+    total = depth = 0.0
+    for side in 1:2
+        c = t.face_cells[side, f]
+        h = t.spacing[c]
+        width = 0.0
+        for k in 1:4, g in (t.sides[k, c], t.second[k, c])
+            g > 0 && (width += contact[g])
+        end
+        total += h * width
+        depth += h
+    end
+    return total / depth
+end
+
+# Insert the common, density-weighted trace on equal widths of the two
+# phases, averaged back into their respective aperture velocities.
+function contact_traces!(rows, cols, vals, field, s, tied, index, scratch)
+    n = length(tied)
+    ρ = s.density
+    # The CSC conversion buffer is unused until the last assembly step.
+    contact = isnothing(scratch) ? zeros(n) : fill!(resize!(scratch.val, n), 0.0)
+    for f in 1:n
+        !tied[f] && s.apertures[f] > 0 && s.apertures[f + n] > 0 || continue
+        if !isnothing(field.geometry)
+            face = s.mesh.faces[f]
+            isone(field.geometry.aperture[f]) &&
+                isone(TP._get(field.geometry.open_fraction, face.minus)) &&
+                isone(TP._get(field.geometry.open_fraction, face.plus)) || continue
+        end
+        width = contact[f] = contact_width(field, s, f, n)
+        width > 0 || continue
+        for p in 1:2
+            i = f + (p - 1) * n
+            q = width / (s.apertures[i] * s.topology.area[f]) * ρ[3 - p] / sum(ρ)
+            for (col, value) in ((i, -q), (f + (2 - p) * n, q))
+                push!(rows, i)
+                push!(cols, isnothing(index) ? col : index[col])
+                push!(vals, value)
+            end
+        end
+    end
+    return contact
+end
+
 # D has outward signs, hence D' p is a *negative* gradient. In a cut cell
 # J u is the discrepancy between the VOF moment and the side moments for
 # an affine pressure test. P maps neighbour differences to a pressure slope.
@@ -16,7 +171,8 @@ const WG = TP.WetGeometry
 # correction, first over open faces, then over their phase carriers.
 function carrier_map(
         s; remaining = nothing, shared = s.grid, scratch = nothing,
-        previous = nothing, Qt = copy(transpose(s.Q)), bulk = nothing, index = nothing
+        previous = nothing, Qt = copy(transpose(s.Q)), bulk = nothing, index = nothing,
+        field = nothing
     )
     t, n = s.topology, length(s.mesh.faces)
     rows, cols, vals = WG.triplets(previous)
@@ -33,6 +189,9 @@ function carrier_map(
     slots = Int[]
     tied = falses(n)
     tied[shared] .= true
+    ρ = s.density
+    # Without a field this is the bare affine lift for residual moments.
+    contact = isnothing(field) ? nothing : contact_traces!(rows, cols, vals, field, s, tied, index, scratch)
     Jx, Jy = Float64[], Float64[]
     X = Matrix{Float64}(undef, 8, 2)
     w = Vector{Float64}(undef, 8)
@@ -54,7 +213,24 @@ function carrier_map(
             m += 1
             faces[m] = f
             lengths[m] = l + g # signed open length, also on identified faces
-            mobility[m] = abs(l) / s.density[1] + abs(g) / s.density[2]
+            a = isnothing(contact) ? 0.0 : contact[f]
+            mobility[m] = (abs(l) - a) / ρ[1] + (abs(g) - a) / ρ[2] + 4a / sum(ρ)
+            if a > 0
+                # Contact halves abut the aperture division. Interpolate
+                # their midpoints between the wet centroids (half a face
+                # apart), updating only the side moments, not VQ.
+                il, ig = column(f), column(n + f)
+                for d in 1:2
+                    xl = s.Rwet[d, k, 1, c] / abs(l)
+                    xg = s.Rwet[d, k, 2, c] / abs(g)
+                    yl = xl + (xg - xl) * ((abs(l) - a) / t.area[f])
+                    yg = xg + (xl - xg) * ((abs(g) - a) / t.area[f])
+                    δ = a * (ρ[2] * yl - ρ[1] * yg) / sum(ρ)
+                    component = d == 1 ? Jx : Jy
+                    component[il] += δ
+                    component[ig] -= δ
+                end
+            end
             for p in 1:2
                 iszero(p == 1 ? l : g) && continue
                 j = column(f + (p - 1) * n)
@@ -91,13 +267,30 @@ function carrier_map(
         B .*= view(w, 1:m)
         for r in 1:m
             f = faces[r]
-            single = tied[f] || iszero(s.D[c, f]) || iszero(s.D[c, n + f])
+            l, g = s.D[c, f], s.D[c, n + f]
+            single = tied[f] || iszero(l) || iszero(g)
+            W = single || isnothing(contact) ? 0.0 : return_width(s, contact, f)
+            if W > 0
+                # A return velocity moves its own column and the displaced
+                # footprint. At fixed integrated correction minimize the sum
+                # of ρ (q + W) δu² on free length q and (ρₗ+ρg) a δuᵢ² on
+                # the two contact halves. A closing q contributes O(q²)
+                # to the rate at fixed W, hence O(q) to its free velocity.
+                a = contact[f]
+                ql, qg = abs(l) - a, abs(g) - a
+                ml = ql^2 / (ρ[1] * (ql + W)) + 2a / sum(ρ)
+                mg = qg^2 / (ρ[2] * (qg + W)) + 2a / sum(ρ)
+            end
             for i in (f, n + f)
-                iszero(s.D[c, i]) && continue
-                # Minimise Σρπ ℓπ δuπ² at a fixed integrated correction
-                # Σℓπ δuπ = ±B. A shared normal has just one increment.
-                weight = single ? inv(lengths[r]) :
-                    sign(lengths[r]) / (s.density[i > n ? 2 : 1] * mobility[r])
+                signed_length = i == f ? l : g
+                iszero(signed_length) && continue
+                weight = if single
+                    inv(lengths[r])
+                elseif iszero(W)
+                    sign(lengths[r]) / (ρ[i > n ? 2 : 1] * mobility[r])
+                else
+                    (i == f ? ml : mg) / (signed_length * (ml + mg))
+                end
                 for (j, col) in pairs(slots)
                     v = weight * B[r, j]
                     iszero(v) && continue
@@ -205,7 +398,7 @@ function assemble(
         lift = SparseMatrixCSC(2n, k, copyto!(resize!(ptr, k + 1), 1:(k + 1)), slots, fill!(resize!(vals, k), 1))
         M = WG.restrict(metric.M, slots, isnothing(previous) ? nothing : previous.M, work.index)
         carrier = carrier_map(
-            s; shared, scratch, Qt, bulk = work.bulk, previous = old_carrier,
+            s; field, shared, scratch, Qt, bulk = work.bulk, previous = old_carrier,
             index = work.index
         )
     else
@@ -216,7 +409,7 @@ function assemble(
             [eachindex(slots); copycols], ones(length(s.wet)), 2n, length(slots)
         )
         M = lift' * metric.M * lift
-        work.full = carrier_map(s; shared, scratch, Qt, bulk = work.bulk, previous = work.full)
+        work.full = carrier_map(s; field, shared, scratch, Qt, bulk = work.bulk, previous = work.full)
         carrier = WG.product!(old_carrier, work.full, lift, scratch)
     end
     D = WG.product!(isnothing(previous) ? nothing : previous.D, s.D, carrier, scratch)

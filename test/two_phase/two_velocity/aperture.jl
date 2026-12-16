@@ -409,6 +409,96 @@ function closing_pocket()
     return @test norm(op.s.Z' * (op.metric.M * result.u), Inf) < 1.0e-12
 end
 
+# Rounded gas fractions from drop impact. At (4h, 3.5h) the gas opening
+# ends against a dry cell; one row up it has gas on both sides.
+function disappearing_contact(axis, swap)
+    mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (false, false))
+    field = InterfaceField(mesh)
+    gas = zeros(8, 8)
+    gas[4:8, 4:8] .= [
+        0.0       0.22005   0.535259  0.6216  0.665539
+        0.104822  0.965477  1.0       1.0     1.0
+        0.695282  1.0       1.0       1.0     1.0
+        0.706121  1.0       1.0       1.0     1.0
+        0.855321  1.0       1.0       1.0     1.0
+    ]'
+    a = interior(field.fraction, 1)
+    c = axis == 1 ? a : view(transpose(a), :, 8:-1:1)
+    c .= swap ? gas : 1 .- gas
+    density = swap ? (1.0, 1000.0) : (1000.0, 1.0)
+    op = TP.WetProjection.assemble(field; density)
+    n, h = length(mesh.faces), 1 / 8
+    g, l = swap ? (0, n) : (n, 0)
+    center(x, y) = axis == 1 ? (x * h, y * h) : (1 - y * h, x * h)
+    face(x, y) = only(findall(q -> q.center == center(x, y), mesh.faces))
+    tip, next = face(4, 3.5), face(4, 4.5)
+    @test 0 < op.s.apertures[g + tip] < 1 / 32
+    # Contact may change the response to curvature of the pressure, not
+    # the force of either affine pressure. This catches using a shared
+    # normal without also compensating its first moments.
+    bare = TP.WetProjection.carrier_map(op.s; shared = op.shared)
+    change = op.D - op.s.D * bare * op.lift
+    @test norm(change' * op.s.points, Inf) < 128eps() * h^2
+    u = zeros(2n)
+    u[l + face(3, 3.5)] = 1
+    result = TP.WetProjection.project(op, u)
+    v = result.u
+    # A unit liquid push used to drive gas speeds of 24 and 14. Require
+    # order-one response without tying either trace to the liquid.
+    @test norm(view(v, (g + 1):(g + n)), Inf) < 3
+    for f in (tip, next)
+        @test v[g + f] - v[l + f] > 0.5
+    end
+    # Pressure does no work on the projected flow. Scale accumulated
+    # round-off by the incoming kinetic norm squared.
+    M = op.metric.M
+    @test abs(dot(v, M, v - u)) <= 64eps() * dot(u, M, u)
+    return [v[g + tip], v[g + next]]
+end
+
+function small_openings()
+    mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, false))
+    n = length(mesh.faces)
+    f = only(findall(q -> q.center == (0.5, 4.5 / 8), mesh.faces))
+    density = (1.0, 1000.0)
+    # Allow cancellation in the carrier increments at 1000:1.
+    tol = 64eps() * maximum(density)
+    function slide(field)
+        op = TP.WetProjection.assemble(field; density)
+        u = zeros(2n)
+        for k in op.s.wet
+            mesh.faces[mod1(k, n)].axis == 1 && (u[k] = k <= n ? 0.75 : -0.25)
+        end
+        return TP.WetProjection.project(op, u), u, op.s.apertures[f]
+    end
+
+    # A continuous strip, only h/32 on each side of the grid line.
+    strip = InterfaceField(mesh)
+    interior(strip.fraction, 1)[:, 4:5] .= 1 / 32
+    result, u, width = slide(strip)
+    @test width ≈ 1 / 32 atol = tol
+    @test result.u ≈ u atol = tol
+    @test result.carrier ≈ u atol = tol
+
+    # Split the central column's inventory across two rows without
+    # changing its height. The normal half-columns overlap, but both
+    # chords sample the same slope 1/4, not two conflicting fronts.
+    ramp = InterfaceField(mesh)
+    c = interior(ramp.fraction, 1)
+    c[:, 1:3] .= 1
+    for i in 1:8
+        z = (i - 5) / 4 + 3 / 32
+        δ = i == 5 ? 1 / 16 : 0.0
+        c[i, 4] = min(1, 1 + z) - δ
+        c[i, 5] = max(0, z) + δ
+    end
+    result, _, width = slide(ramp)
+    @test 0 < width < 1 / 32
+    # The free carriers receive the same pressure impulse per volume.
+    increment(i) = result.carrier[i] - result.u[i]
+    return @test density[1] * increment(f) ≈ density[2] * increment(n + f) atol = tol
+end
+
 # Two straight sheets, neither grid-aligned. Each phase has a different
 # constant tangential speed; only the common normal velocity can move them.
 function oblique_slip(reverse)
@@ -809,6 +899,14 @@ end
         changing_mesh()
         submerged_bed()
         closing_pocket()
+        @testset "Disappearing contact" begin
+            reference = disappearing_contact(1, false)
+            for (axis, swap) in ((1, true), (2, false), (2, true))
+                # Density-amplified solve round-off under rotation and relabelling.
+                @test disappearing_contact(axis, swap) ≈ reference atol = 64eps() * 1000
+            end
+        end
+        @testset "Small openings without contact" small_openings()
         moving_sliver()
         thin_sheet()
         @testset "Grazing slip along axis $axis" for axis in 1:2
