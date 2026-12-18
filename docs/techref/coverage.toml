@@ -2716,6 +2716,7 @@ tests = [
 "src/two_phase/two_velocity/layer_stress.jl" = { class = "equation", chapters = ["ch:viscosity"] }
 "src/two_phase/two_velocity/general_stress.jl" = { class = "equation", chapters = ["ch:viscosity"] }
 "src/two_phase/two_velocity/paired_inertia.jl" = { class = "equation", chapters = ["ch:projection"] }
+"src/two_phase/two_velocity/variance_flux.jl" = { class = "equation", chapters = ["ch:momentum-transport"] }
 "src/two_phase/two_velocity/layer_momentum.jl" = { class = "equation", chapters = ["ch:momentum-transport"] }
 "src/two_phase/two_velocity/model.jl" = { class = "equation", chapters = ["ch:overview"] }
 "src/two_phase/two_velocity/flow_workspace.jl" = { class = "orchestration", chapters = ["ch:overview", "ch:projection", "ch:amr-criteria-transfer"] }

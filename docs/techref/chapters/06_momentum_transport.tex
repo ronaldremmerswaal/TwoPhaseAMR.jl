@@ -815,8 +815,9 @@ $[0,\meas{\opencell{c}}]$ by more than $128\machineeps\meas{c}$ (since
 $128\machineeps\meas{c}$ and the second sum is rounding in units of the cell
 volume. Before \issue{63} the one-velocity schedule used the side fractions,
 and where (b) failed, in a cut coarse cell whose side carries two segments,
-the staggered mass and momentum drifted from the cell mass by the first sum;
-the schedule of \cref{sec:momentum:two-velocity} still uses them. A snap of a
+the staggered mass and momentum drifted from the cell mass by the first sum.
+Both velocity models now use the open-strip fractions, including the
+two-velocity schedule of \cref{sec:momentum:two-velocity} (\issue{71}). A snap of a
 fraction after the sweep~\cref{eq:vof:snap} changes $\stagdens$ but not
 $\velo$, so it changes the momentum by $\stagvol{f}\,\delta\stagdens_f\velo_f$,
 as for the phase scalars of \cref{sec:vof:scalars}.
@@ -1349,6 +1350,34 @@ assemble the transfer for
 The optional term is
 \srcsym{src/two_phase/two_velocity/layer_momentum.jl}{_layer_momentum};
 see \testsym{test/two_phase/two_velocity/layer_shear.jl}{Bounded layer momentum}.
+\end{implnote}
+
+\paragraph{General sliver variance flux.}
+The partition term above is inviscid: centred transport of bin means omits
+the tangential variance of a phase in a thin cut slot, and the term restores
+it. \code{FluxMimeticProjection(variance\_flux=true)} applies it for every
+viscosity, per cut face and axis, without the channel stencil. For a phase
+slot $s$ with wet length $\ell_s=q\,\ell_d$, the next same-axis donors $d,k$
+across the wet end vertex (from the PLIC normal) and the other phase's
+value $u_o$ on $s$, let $g=u_d-u_s$, $r=u_k-u_d$, $J=u_d-u_o$ and
+$\hat g=\operatorname{median}(0,g,J)$. Then
+\[
+ \beta=\operatorname{clamp}\!\Big(q+(1+q)\frac{r}{\hat g},\,q,\,1\Big),\qquad
+ \Phi=\frac{\ell_s}{1+q}(\beta^2-1)\hat g^2\in[-\ell_s(1-q)\hat g^2,0],
+\]
+and $\Phi$ enters $K_\Gamma$ through the same skew block, divided by the
+actual $g$. Over all monotone profiles with the three bin means, $\beta$
+takes the admissible value nearest zero, so $\Phi$ has the sign of the
+pair flux and never exceeds it; $\Phi=0$ once $r/\hat g\ge(1-q)/(1+q)$,
+and the slot's velocity change per step is at most a Courant fraction of
+$|J|$, independent of its mass. Atoms are skipped across a level change,
+at solids, folds and films, or when a donor is missing. It may not be
+combined with \code{LayerShear(momentum\_correction=true)}, which adds the
+same flux.
+
+\begin{implnote}
+\srcsym{src/two_phase/two_velocity/variance_flux.jl}{_variance_flux_momentum};
+see \testsym{test/two_phase/two_velocity/variance_flux.jl}{Variance flux matrix identities}.
 \end{implnote}
 
 \section{Which flux on which dual face}\label{sec:momentum:flux-rules}

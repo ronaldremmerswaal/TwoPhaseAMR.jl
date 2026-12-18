@@ -133,6 +133,11 @@ function _aperture_step!(
             _layer_momentum(old, w.start, grid, model.dynamic_viscosity, dt, time)
         end
     end
+    projection = model.pressure_projection
+    if projection isa FluxMimeticProjection && projection.variance_flux
+        variance = _variance_flux_momentum(old, w.start, model.interface, dt)
+        correction = isnothing(correction) ? variance : correction + variance
+    end
     circulation = w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
     _advect_transport_substep!(

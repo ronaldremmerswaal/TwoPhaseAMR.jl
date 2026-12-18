@@ -176,7 +176,7 @@ struct MimeticProjection <: AbstractTwoVelocityProjection end
 abstract type AbstractApertureProjection <: AbstractTwoVelocityProjection end
 
 """
-    FluxMimeticProjection(; fitted_residual=:normal, paired_inertia=false)
+    FluxMimeticProjection(; fitted_residual=:normal, paired_inertia=false, variance_flux=false)
 
 Experimental two-velocity model with positive-aperture normal values, a
 non-diagonal VOF-volume inertia and an affine-exact pressure gradient. The
@@ -198,17 +198,29 @@ inertia on complementary split faces between regular open squares. The
 correction is applied to both the kinetic metric and its diagnostic Gram
 metric; all other cells retain the unmodified operator. The option is
 independent of `fitted_residual` and defaults to `false`.
+
+With `variance_flux=true`, add the unresolved tangential variance flux of
+partially wet sliver faces to the centred momentum transport, frozen from the
+old phase apertures, PLIC normals and velocities. It acts for every viscosity,
+uses the same skew assembly so phase momentum is exact and its work is zero,
+and skips at an AMR level change, solids, folds and films. The option is
+independent of `fitted_residual` and `paired_inertia` and defaults to `false`.
 """
 struct FluxMimeticProjection <: AbstractApertureProjection
     fitted_residual::Symbol
     paired_inertia::Bool
+    variance_flux::Bool
 
-    function FluxMimeticProjection(; fitted_residual = :normal, paired_inertia = false)
+    function FluxMimeticProjection(;
+            fitted_residual = :normal, paired_inertia = false, variance_flux = false,
+        )
         fitted_residual in (:normal, :geometric) ||
             throw(ArgumentError("fitted_residual must be :normal or :geometric"))
         paired_inertia isa Bool ||
             throw(ArgumentError("paired_inertia must be a Bool"))
-        return new(fitted_residual, paired_inertia)
+        variance_flux isa Bool ||
+            throw(ArgumentError("variance_flux must be a Bool"))
+        return new(fitted_residual, paired_inertia, variance_flux)
     end
 end
 

@@ -280,6 +280,7 @@ include("two_phase/stepping.jl")
 include("two_phase/two_velocity/stepping.jl")
 include("two_phase/two_velocity/layer_stress.jl")
 include("two_phase/two_velocity/layer_momentum.jl")
+include("two_phase/two_velocity/variance_flux.jl")
 include("two_phase/two_velocity/aperture_sources.jl")
 include("two_phase/two_velocity/aperture_stepping.jl")
 # navier_stokes

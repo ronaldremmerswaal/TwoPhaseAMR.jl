@@ -42,5 +42,10 @@ function _check_interphase_drag(projection, drag)
         ))
     drag isa Union{LayerShear, GeneralShear} && !(projection isa FluxMimeticProjection) &&
         throw(ArgumentError("$(nameof(typeof(drag))) requires FluxMimeticProjection"))
+    # Both add the unresolved sliver variance flux; together it would count twice.
+    drag isa LayerShear && drag.momentum_correction && projection isa FluxMimeticProjection &&
+        projection.variance_flux && throw(ArgumentError(
+        "variance_flux=true and LayerShear(momentum_correction=true) both add the sliver variance flux; choose one",
+    ))
     return nothing
 end
