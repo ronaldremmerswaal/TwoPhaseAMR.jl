@@ -11,9 +11,9 @@ import IncompleteLU
 import LinearAlgebra: issymmetric, ldiv!, mul!
 import SparseArrays: nnz
 using LinearAlgebra: ColumnNorm, Diagonal, I, Symmetric, diag, dot, isposdef,
-    cholesky, eigen, lu, norm, nullspace, qr, qr!, rank, tr, svdvals
-using SparseArrays: SparseMatrixCSC, dropzeros!, nonzeros, nzrange, rowvals,
-    sparse, spdiagm, spzeros
+    cholesky, eigen, lu, norm, nullspace, pinv, qr, qr!, rank, tr, svdvals
+using SparseArrays: SparseMatrixCSC, SparseVector, dropzeros!, nonzeroinds,
+    nonzeros, nzrange, rowvals, sparse, sparsevec, spdiagm, spzeros
 using StaticArrays: SVector
 
 const _SupportedReal = Union{Float32, Float64}
@@ -61,7 +61,7 @@ export AbstractEmbeddedViscousClosure, WallDistanceClosure, LSStagClosure
 export LinearSolverOptions, MultigridOptions
 export AdvectionOptions, NavierStokesOptions, Adaptivity
 export SinglePhase, TwoPhase, SurfaceTension
-export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag, LayerShear
+export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag, LayerShear, GeneralShear
 export NavierStokesSystem
 export NavierStokesWorkspace, step!, simulate!
 export FlowSimulation
@@ -207,6 +207,7 @@ include("two_phase/projection/mimetic_metric.jl")
 include("two_phase/projection/mimetic_projection.jl")
 include("two_phase/projection/wet_geometry.jl")
 include("two_phase/projection/wet_transport.jl")
+include("two_phase/two_velocity/paired_inertia.jl")
 include("two_phase/projection/wet_projection.jl")
 include("two_phase/projection/bent_cut.jl")
 include("two_phase/projection/geometric_metric.jl")
@@ -222,6 +223,7 @@ include("mesh/adaptivity/instability_criteria.jl")
 include("two_phase/one_velocity.jl")
 # two_phase/two_velocity
 include("two_phase/two_velocity/interphase_drag.jl")
+include("two_phase/two_velocity/general_stress.jl")
 include("two_phase/two_velocity/layer_shear.jl")
 include("two_phase/two_velocity/model.jl")
 # two_phase/diffusion

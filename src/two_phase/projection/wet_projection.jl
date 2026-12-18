@@ -414,7 +414,8 @@ function assemble(
         carrier = WG.product!(old_carrier, work.full, lift, scratch)
     end
     D = WG.product!(isnothing(previous) ? nothing : previous.D, s.D, carrier, scratch)
-    return (; s, metric, lift, slots, shared, M, D, carrier)
+    op = (; s, metric, lift, slots, shared, M, D, carrier)
+    return projection.paired_inertia ? TP.PairedInertia.reframe(op, field) : op
 end
 
 # Anchor the largest open cell in each connected component, breaking

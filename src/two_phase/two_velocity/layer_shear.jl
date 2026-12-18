@@ -26,7 +26,7 @@ struct LayerShear
     LayerShear(; momentum_correction::Bool = false) = new(momentum_correction)
 end
 
-const _VelocityCoupling = Union{Nothing, InterphaseDrag, LayerShear}
+const _VelocityCoupling = Union{Nothing, InterphaseDrag, LayerShear, GeneralShear}
 
 function _check_layer_shear(method, field, density, viscosity)
     mesh = field.mesh

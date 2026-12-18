@@ -2639,7 +2639,28 @@ $(u^+)^\transpose\mathsf M(u^+-u^*)=\dt\,\pres^\transpose\mathsf Bv=0$, hence
 This is an exact-solve identity at one geometry, not an energy estimate
 for transport between geometries.
 
+\paragraph{Paired kinetic inertia.}
+The opt-in flag \code{paired_inertia=true} on
+\apitype{FluxMimeticProjection} adds the zero-mean moment of the paired
+phase traces across a complementary split face between regular open
+squares.  If $\delta\mathsf Q$ is the sparse correction to the cell
+reconstruction and $\mathsf W$ the diagonal phase mass matrix, the
+diagnostic Gram metric and the kinetic metric are both shifted by
+$\delta\mathsf Q^{\transpose}\mathsf W\mathsf Q+
+\mathsf Q^{\transpose}\mathsf W\delta\mathsf Q+2\,\delta\mathsf Q^{\transpose}\mathsf W\delta\mathsf Q$,
+with the same carrier, divergence $\mathsf D$ and lift $\mathsf L$.
+Opposite phase sums cancel in the pressure pairing, a translation of either
+phase is in the kernel of the metric change (GCL), and the shifted metric
+remains positive definite.  Faces without a full regular square pair keep
+the unmodified inertia; the default \code{paired_inertia=false} leaves the
+assembled operators bitwise unchanged.
+
 \begin{implnote}
+Paired inertia:
+\srcsym{src/two_phase/two_velocity/paired_inertia.jl}{correction},
+\srcsym{src/two_phase/two_velocity/paired_inertia.jl}{reframe}.
+\testsym{test/two_phase/two_velocity/general_viscous.jl}{General shear momentum and paired inertia}.
+
 Geometry and inertia:
 \srcsym{src/two_phase/projection/wet_geometry.jl}{assemble},
 \srcsym{src/two_phase/projection/wet_transport.jl}{volume}.

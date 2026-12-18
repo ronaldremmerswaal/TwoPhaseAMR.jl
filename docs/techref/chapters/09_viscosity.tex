@@ -1580,3 +1580,53 @@ source and both are inactive when both viscosities vanish.
 \srcsym{src/two_phase/two_velocity/layer_stress.jl}{_layer_stiffness};
 \testsym{test/two_phase/two_velocity/layer_shear.jl}{Layer shear work and traction}.
 \end{implnote}
+
+\section{General wet-interface shear with the flux mimetic projection}\label{sec:viscosity:general-shear}
+For \code{FluxMimeticProjection()} the optional coupling
+\apitype{GeneralShear} replaces the mixture shear and interphase drag by a
+Green-type two-phase stress on arbitrary wet geometry.  It selects
+\code{TwoVelocityModel(FluxMimeticProjection(fitted_residual=:geometric),
+GeneralShear())} and has no channel, periodicity or uniform-grid restriction.
+On each cell, the tangential and normal strains are reconstructed from the
+PLIC wet normal, the wet side lengths and the two phases' harmonic
+compliance; if the cell has a planar wet reconstruction and complete open
+traces, the two phase stresses are condensed into a common contact
+tangential velocity and returned through the transposed test functionals.
+At wall or solid contacts the native quadrature is kept; cells with a
+defective or non-finite plane, a failed fit or missing open-star data
+fall back locally to the native wet operator.  Folded or close interfaces
+are not detected separately; they fall back only through these
+conditions.  A non-finite or unresolved
+star or face moment is skipped, never raised, so a moving interface cannot
+stop the run.  When both viscosities vanish the operator is zero.
+
+The assembled operator is $K=E^{\transpose}WE$ on the active velocity
+slots, with nonnegative diagonal weights $W$ and sparse rows $E$; thus $K$
+is symmetric positive semi-definite.  On a periodic domain a common
+translation is in $\ker K$ and the midpoint step
+$(M+\dt K/2)(z^+-z^-)=-\dt Kz^-$ conserves the kinetic momentum in $M$ and
+gives
+\[
+  \tfrac12\big[(z^+)^{\transpose}Mz^+-(z^-)^{\transpose}Mz^-\big]
+  =-\tfrac{\dt}{4}(z^++z^-)^{\transpose}K(z^++z^-)\le0.
+\]
+A rigid rotation has zero symmetric strain and hence zero interior
+dissipation.  On a $2{:}1$ AMR mesh the hanging-node corner tetrahedra and
+level-transition stars are reconstructed from open-face affine jets, which
+reduces the native corner traction error from an $O(1)$ value to the
+round-off/discretisation floor of the 2:1 stencil.  Transition stars or
+stress rows touching an embedded solid, a partially open face or an
+LS-STAG box patch fall back locally to the native operator.  Away from
+solids the hanging-node corner force drops from the native $O(1)$ error to
+about $10^{-9}$ in the normalized force scale; within about $2h$ of cut
+cells a localized residual of about $10^2$ in that scale (roughly $0.1$ in
+the benchmark units) remains, where the native LS-STAG closure is exact for
+an affine field.  That near-solid residual is the part that remains; the far
+field stays at the Couette floor.
+
+\begin{implnote}
+\srcsym{src/two_phase/two_velocity/general_stress.jl}{_general_factors},
+\srcsym{src/two_phase/two_velocity/general_stress.jl}{_general_stiffness} and
+\srcsym{src/two_phase/two_velocity/general_stress.jl}{_general_viscous_operator!};
+\testsym{test/two_phase/two_velocity/general_viscous.jl}{General shear Couette and symmetry}.
+\end{implnote}

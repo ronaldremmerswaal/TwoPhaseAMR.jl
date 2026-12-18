@@ -176,7 +176,7 @@ struct MimeticProjection <: AbstractTwoVelocityProjection end
 abstract type AbstractApertureProjection <: AbstractTwoVelocityProjection end
 
 """
-    FluxMimeticProjection(; fitted_residual=:normal)
+    FluxMimeticProjection(; fitted_residual=:normal, paired_inertia=false)
 
 Experimental two-velocity model with positive-aperture normal values, a
 non-diagonal VOF-volume inertia and an affine-exact pressure gradient. The
@@ -192,14 +192,23 @@ regular cuts, including the closing flux. This avoids an order-one change
 of inertia when two tiny openings enter the fit. It can change peak gas
 speeds at impact, so it remains opt-in. The choice affects the shared
 kinetic metric, not the reconstruction or the geometric volume sweeps.
+
+With `paired_inertia=true`, also add the density-weighted paired kinetic
+inertia on complementary split faces between regular open squares. The
+correction is applied to both the kinetic metric and its diagnostic Gram
+metric; all other cells retain the unmodified operator. The option is
+independent of `fitted_residual` and defaults to `false`.
 """
 struct FluxMimeticProjection <: AbstractApertureProjection
     fitted_residual::Symbol
+    paired_inertia::Bool
 
-    function FluxMimeticProjection(; fitted_residual = :normal)
+    function FluxMimeticProjection(; fitted_residual = :normal, paired_inertia = false)
         fitted_residual in (:normal, :geometric) ||
             throw(ArgumentError("fitted_residual must be :normal or :geometric"))
-        return new(fitted_residual)
+        paired_inertia isa Bool ||
+            throw(ArgumentError("paired_inertia must be a Bool"))
+        return new(fitted_residual, paired_inertia)
     end
 end
 
