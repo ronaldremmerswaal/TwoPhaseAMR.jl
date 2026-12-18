@@ -1,8 +1,16 @@
+# An explicit request for LaxWendroff() is not the same as leaving the
+# choice to a model which supplies its own momentum transport.
+struct _DefaultAdvection end
+
 """
     AdvectionOptions(; scheme=LaxWendroff(),
                      amr_interface_scheme=default_amr_interface_scheme(scheme))
 
 Staggered momentum-advection choices for a Navier--Stokes system.
+For two-phase staggered momentum, `scheme=SymmetryPreserving()` selects a
+full-step solve on all connections. `FluxMimeticProjection` uses its own
+centred Reynolds operator and accepts only `SymmetryPreserving()` (also
+its implicit default). Leave both schemes unset for `GeometricMimeticProjection`.
 """
 struct AdvectionOptions{
         S <: AbstractStaggeredAdvectionScheme,
@@ -10,8 +18,13 @@ struct AdvectionOptions{
     }
     scheme::S
     amr_interface_scheme::A
+    specified::Bool
 
     function AdvectionOptions(scheme, amr_interface_scheme)
+        specified = !(scheme isa _DefaultAdvection && amr_interface_scheme isa _DefaultAdvection)
+        scheme isa _DefaultAdvection && (scheme = LaxWendroff())
+        amr_interface_scheme isa _DefaultAdvection &&
+            (amr_interface_scheme = default_amr_interface_scheme(scheme))
         scheme isa AbstractStaggeredAdvectionScheme || throw(
             ArgumentError("scheme must be a staggered-advection scheme"),
         )
@@ -22,14 +35,14 @@ struct AdvectionOptions{
         )
         _validate_amr_interface_scheme(scheme, amr_interface_scheme)
         return new{typeof(scheme), typeof(amr_interface_scheme)}(
-            scheme, amr_interface_scheme,
+            scheme, amr_interface_scheme, specified,
         )
     end
 end
 
 function AdvectionOptions(;
-        scheme = LaxWendroff(),
-        amr_interface_scheme = default_amr_interface_scheme(scheme),
+        scheme = _DefaultAdvection(),
+        amr_interface_scheme = _DefaultAdvection(),
     )
     return AdvectionOptions(scheme, amr_interface_scheme)
 end

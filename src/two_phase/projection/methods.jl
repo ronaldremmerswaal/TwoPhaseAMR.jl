@@ -172,3 +172,66 @@ conflict; the CMDGFM obtains both only through parts that are not
 energy-neutral (technical reference, chapter 10, *Scope and limitations*).
 """
 struct MimeticProjection <: AbstractTwoVelocityProjection end
+
+abstract type AbstractApertureProjection <: AbstractTwoVelocityProjection end
+
+"""
+    FluxMimeticProjection(; fitted_residual=:normal, paired_inertia=false, variance_flux=false)
+
+Experimental two-velocity model with positive-aperture normal values, a
+non-diagonal VOF-volume inertia and an affine-exact pressure gradient. The
+paired volume flux, not the intrinsic velocity, supplies the geometric CFL
+and WY sweeps. Uses a centred Reynolds transport of the two phase momenta.
+For Float64 square cells, including 2:1 refinement and stationary embedded
+solids. Domain walls must be stationary and impermeable.
+
+On cells requiring a least-squares normal fit, `:normal` measures the
+unresolved part of the face velocities in the normal fit's Euclidean
+norm. With `:geometric`, keep the wet-length-weighted residual used on
+regular cuts, including the closing flux. This avoids an order-one change
+of inertia when two tiny openings enter the fit. It can change peak gas
+speeds at impact, so it remains opt-in. The choice affects the shared
+kinetic metric, not the reconstruction or the geometric volume sweeps.
+
+With `paired_inertia=true`, also add the density-weighted paired kinetic
+inertia on complementary split faces between regular open squares. The
+correction is applied to both the kinetic metric and its diagnostic Gram
+metric; all other cells retain the unmodified operator. The option is
+independent of `fitted_residual` and defaults to `false`.
+
+With `variance_flux=true`, add the unresolved tangential variance flux of
+partially wet sliver faces to the centred momentum transport, frozen from the
+old phase apertures, PLIC normals and velocities. It acts for every viscosity,
+uses the same skew assembly so phase momentum is exact and its work is zero,
+and skips at an AMR level change, solids, folds and films. The option is
+independent of `fitted_residual` and `paired_inertia` and defaults to `false`.
+"""
+struct FluxMimeticProjection <: AbstractApertureProjection
+    fitted_residual::Symbol
+    paired_inertia::Bool
+    variance_flux::Bool
+
+    function FluxMimeticProjection(;
+            fitted_residual = :normal, paired_inertia = false, variance_flux = false,
+        )
+        fitted_residual in (:normal, :geometric) ||
+            throw(ArgumentError("fitted_residual must be :normal or :geometric"))
+        paired_inertia isa Bool ||
+            throw(ArgumentError("paired_inertia must be a Bool"))
+        variance_flux isa Bool ||
+            throw(ArgumentError("variance_flux must be a Bool"))
+        return new(fitted_residual, paired_inertia, variance_flux)
+    end
+end
+
+"""
+    GeometricMimeticProjection()
+
+Experimental two-velocity model with a volume-matched, two-facet interface
+and a retained normal-flux moment per phase. On cells whose shared traces
+do not admit the polygon, match the two Cartesian first moments algebraically.
+The primary projected velocities supply WY directly. Use a persistent flow
+workspace: it owns the internal modes. For uniform square Float64 meshes
+without embedded solids.
+"""
+struct GeometricMimeticProjection <: AbstractApertureProjection end

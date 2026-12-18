@@ -25,8 +25,8 @@ end
 """
     run_example(; scale=20, max_level=4, fixed_level=min(1, max_level),
                 final_time=nothing, refinement_ymin=nothing, criteria=nothing,
-                velocity_model=TwoVelocityModel(),
-                numerics=NavierStokesOptions(advection=AdvectionOptions(scheme=MonotonizedCentral())),
+                velocity_model=TwoVelocityModel(), dynamic_viscosity=(1e-3, 1.75e-5),
+                numerics=nothing,
                 start_studio=nothing, recorder_options=(;), kwargs...)
 
 Run the scaled large gas-pocket impact benchmark. The default end time is
@@ -38,9 +38,10 @@ The interface band is refined to `fixed_level` and the liquid vorticity up to
 returns a tuple of refinement criteria; `velocity` is the flow's velocity, the
 `(liquid, gas)` pair of the two-velocity model.
 The default two-velocity model uses frozen interface fluxes and CMDGFM
-projection. Momentum is advected with the monotonized-central limiter by
-default: Lax–Wendroff leaves visible dispersive noise in the vorticity of this
-violent impact. Pass `start_studio=studio` after loading TwoPhaseAMRStudio to
+projection. Set `dynamic_viscosity=(0.,0.)` for the inviscid control.
+Momentum is advected with the monotonized-central limiter by
+default for staggered transport. The aperture models instead use their own
+centred Reynolds transport. Pass `start_studio=studio` after loading TwoPhaseAMRStudio to
 follow the run live. `recorder_options` overrides the recording schedule; other
 keywords are passed to [`FlowSimulation`](@ref). Returns the `flow`, the
 `result`, the `recorder` and the Studio `app` (`nothing` without a studio).
@@ -53,13 +54,16 @@ function run_example(;
         refinement_ymin = nothing,
         criteria = nothing,
         velocity_model = TwoVelocityModel(),
-        numerics = NavierStokesOptions(
-            advection = AdvectionOptions(scheme = MonotonizedCentral()),
-        ),
+        dynamic_viscosity = (1.0e-3, 1.75e-5),
+        numerics = nothing,
         start_studio = nothing,
         recorder_options = (;),
         kwargs...,
     )
+    if isnothing(numerics)
+        aperture = velocity_model isa TwoVelocityModel && velocity_model.pressure_projection isa TwoPhaseAMR.AbstractApertureProjection
+        numerics = aperture ? NavierStokesOptions() : NavierStokesOptions(advection = AdvectionOptions(scheme = MonotonizedCentral()))
+    end
     initial = lgpi_initial_condition(; scale)
     base_mesh = (40, 24)
     block_size = (4, 4)
@@ -93,8 +97,7 @@ function run_example(;
     liquid_velocity = velocity isa FaceVelocity ? velocity : velocity[1]
     density = (1.0e3, 1.0)
     physics = TwoPhase(
-        interface; density,
-        dynamic_viscosity = (1.0e-3, 1.75e-5),
+        interface; density, dynamic_viscosity,
         surface_tension = 7.3e-2, gravity = (0.0, -9.81),
     )
     refinement = isnothing(criteria) ? (

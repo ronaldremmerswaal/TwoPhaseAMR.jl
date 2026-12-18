@@ -1,7 +1,7 @@
 struct TwoPhaseModel{
         T, M, F <: AbstractSurfaceTensionMethod,
         P <: AbstractTwoVelocityProjection, G <: InterfaceField{T, M}, Q <: Tuple,
-        D <: Union{Nothing, InterphaseDrag},
+        D <: _VelocityCoupling,
     }
     interface::G
     density::NTuple{2, T}
@@ -21,11 +21,14 @@ function TwoPhaseModel(
     interface = physics.interface
     pressure_projection isa AbstractTwoVelocityProjection || throw(
         ArgumentError(
-            "pressure_projection must be CMDGFMProjection() or MimeticProjection()",
+            "pressure_projection must be an AbstractTwoVelocityProjection",
         ),
     )
-    _check_interphase_drag(interphase_drag)
+    _check_interphase_drag(pressure_projection, interphase_drag)
     _validate_two_velocity_projection(pressure_projection, interface)
+    if interphase_drag isa LayerShear
+        _check_layer_shear(interphase_drag, interface, physics.density, physics.dynamic_viscosity)
+    end
     any(a -> interface.mesh.periodic[a] && !iszero(physics.gravity[a]), 1:2) &&
         throw(ArgumentError("gravity requires nonperiodic boundaries in its direction"))
     tension = physics.surface_tension

@@ -429,7 +429,146 @@ end
     return t * t * (3 - 2t)
 end
 
-function _lhf_geometry(values, i, j, spacing)
+@inline function _lhf_curvature(slope, norm, difference, orientation, normal_h, tangent_h)
+    second = difference * normal_h / tangent_h^2
+    return -orientation * second / norm^3
+end
+
+# In column-width units an arc has sin(θ) = u + vx, where θ is the
+# tangent angle. Its height is const - sqrt(1 - (u+vx)^2)/v. The primitive
+# F'(y) = sqrt(1-y²) gives the three column averages. First and second
+# differences eliminate the unknown offset.
+@inline function _arc_differences(f, v)
+    s = (-f[1] + f[2] + f[3] - f[4]) / (2v^2)
+    d = (f[1] - 3f[2] + 3f[3] - f[4]) / v^2
+    return s, d
+end
+
+@inline function _arc_predictions(u, v)
+    edges = (-1.5, -0.5, 0.5, 1.5)
+    y = map(x -> u + x * v, edges)
+    z = map(t -> sqrt(1 - t^2), y)
+    F = map((t, r) -> (t * r + asin(t)) / 2, y, z)
+    slope, difference = _arc_differences(F, v)
+
+    # ∂u F = z, ∂v F = xz; the common v⁻² adds -2/v times each prediction.
+    a, c = _arc_differences(z, v)
+    b, e = _arc_differences(map(*, edges, z), v)
+    return slope, difference, a, b - 2slope / v, c, e - 2difference / v
+end
+
+function _integrated_arc_fit(s, d, scale)
+    # The column averages give k = v + 3(1+s²)v³/8 + O(v⁵). Use a monotone
+    # inverse for shallow or infeasible fits. Its O(k⁵) error balances
+    # cancellation in the F differences, O(eps/k²), at eps^(1/7).
+    k = d / scale^3
+    approx = k / sqrt(1 + 0.75 * (k * scale)^2)
+    abs(k) < eps(Float64)^(1 / 7) && return approx
+
+    v = approx
+    u = s / scale
+    # Remove the leading column-averaging error from sin(θ(0)).
+    u *= 1 - 0.625 * v^2 / (1 - u^2)
+    for _ in 1:8
+        abs(u) + 1.5abs(v) < 1 && abs(v) > 1.0e-4 || return approx
+        slope, difference, a, b, c, e = _arc_predictions(u, v)
+        det = a * e - b * c
+        abs(det) > 1.0e-14 || return approx
+        ds, dd = slope - s, difference - d
+        du = (e * ds - b * dd) / det
+        dv = (a * dd - c * ds) / det
+        u -= du
+        v -= dv
+        if max(abs(du), abs(dv)) < 2.0e-11
+            return abs(u) + 1.5abs(v) < 1 ? v : approx
+        end
+    end
+    return approx
+end
+
+@inline function _integrated_arc_curvature(slope, norm, difference, orientation, normal_h, tangent_h)
+    d = difference * (normal_h / tangent_h)
+    return -orientation * _integrated_arc_fit(slope, d, norm) / tangent_h
+end
+
+@inline function _arc_interior(field, ref)
+    !isnothing(field.geometry) && _get(field.geometry.open_fraction, ref) < 1 && return false
+    block = field.mesh.blocks[ref.block]
+    for wall in 1:4
+        _in_wall_row(field.mesh, block, ref.i, ref.j, wall) && return false
+    end
+    return true
+end
+
+# Only cells with positive height coverage donate, never recipients. Extend
+# curvature, not a pressure potential: neither gravity nor the velocity
+# representation is involved. Keep contact and embedded fits untouched.
+function _extend_arc_curvature!(field)
+    mesh = field.mesh
+    nx, ny = mesh.block_size
+    cells = CartesianIndices((nx, ny, nblocks(mesh)))
+    graph = _mesh_cell_connectivity(mesh)
+    for (idx, ijb) in enumerate(cells)
+        i, j, b = Tuple(ijb)
+        ref = CellRef(b, i, j)
+        0 < _conditional_fraction(field, ref) < 1 || continue
+        iszero(_get(field.curvature_quality, ref)) && _arc_interior(field, ref) || continue
+        total = kappa = zero(eltype(field))
+        for p in graph.offsets[idx]:(graph.offsets[idx + 1] - 1)
+            ii, jj, bb = Tuple(cells[graph.neighbours[p]])
+            donor = CellRef(bb, ii, jj)
+            q = _get(field.curvature_quality, donor)
+            q > 0 && _arc_interior(field, donor) || continue
+            c = _conditional_fraction(field, donor)
+            w = c * (1 - c) * q
+            w > 0 || continue
+            total += w
+            kappa += (w / total) * (_get(field.curvature, donor) - kappa)
+        end
+        total > 0 && _set!(field.curvature, _clip_curvature_to_mesh(kappa, mesh.blocks[b].spacing), ref)
+    end
+    return field
+end
+
+# Transport can partition one minority volume between two adjacent cells
+# in either order. For a complete column with at most two contiguous cuts,
+# use their sum if interchanging them would not change the majority phase.
+# Never join across a pure cell, a majority reversal or unavailable data.
+function _stacked_height(values, i, j, axis, orientation)
+    T = eltype(values)
+    tol, half = 64eps(T), T(0.5)
+    previous, total = one(T), zero(T)
+    mixed = 0
+    for k in -3:3
+        ii, jj = axis == 1 ? (i + k, j) : (i, j + k)
+        checkbounds(Bool, values, ii, jj) || return nothing
+        c = values[ii, jj]
+        isfinite(c) || return nothing
+        v = orientation > 0 ? c : one(T) - c
+        if v >= 1 - tol
+            previous >= 1 - tol && k < 3 || return nothing
+        elseif v <= tol
+            k > -3 || return nothing
+        else
+            mixed += 1
+            mixed <= 2 && abs(k) < 3 && previous > tol || return nothing
+            v < previous - tol || (v - half) * (previous - half) > 0 || return nothing
+        end
+        previous = v
+        total += v
+    end
+    return total - T(3.5)
+end
+
+function _lhf_geometry(values, i, j, spacing, candidate_curvature = _lhf_curvature)
+    # Strict heights always take precedence, including on the other axis.
+    # This fallback is for geometry only, not the height validity test for AMR.
+    result = _lhf_geometry(values, i, j, spacing, candidate_curvature, _local_height)
+    isnothing(result) || return result
+    return _lhf_geometry(values, i, j, spacing, candidate_curvature, _stacked_height)
+end
+
+function _lhf_geometry(values, i, j, spacing, candidate_curvature, column)
     T = promote_type(eltype(values), typeof(spacing[1]), typeof(spacing[2]))
     candidates = ntuple(_ -> ntuple(_ -> zero(T), 5), 4)
     count = 0
@@ -438,20 +577,26 @@ function _lhf_geometry(values, i, j, spacing)
         heights = ntuple(3) do k
             offset = k - 2
             ii, jj = axis == 1 ? (i, j + offset) : (i + offset, j)
-            _local_height(values, ii, jj, axis, orientation)
+            column(values, ii, jj, axis, orientation)
         end
         any(isnothing, heights) && continue
         hm, h0, hp = heights
+        # A stacked sheet must have one unambiguous principal axis and
+        # all three volume-equivalent crossings within one cell of each other.
+        if column === _stacked_height
+            maximum(heights) - minimum(heights) < 1 || continue
+        end
         normal_h, tangent_h = spacing[axis], spacing[3 - axis]
         slope = (hp - hm) * normal_h / (2tangent_h)
-        second = (hp - 2h0 + hm) * normal_h / tangent_h^2
         norm = sqrt(1 + slope^2)
         principal, tangent = orientation / norm, -orientation * slope / norm
         nx, ny = axis == 1 ? (principal, tangent) : (tangent, principal)
         quality = _height_quality(abs(principal))
         quality > 0 || continue
         # Outward liquid normal; convex liquid droplets have positive curvature.
-        curvature = -orientation * second / norm^3
+        curvature = candidate_curvature(
+            slope, norm, hp - 2h0 + hm, orientation, normal_h, tangent_h,
+        )
         count += 1
         candidates = Base.setindex(
             candidates, T.((nx, ny, curvature, quality, _height_locality(h0))), count,
@@ -459,6 +604,7 @@ function _lhf_geometry(values, i, j, spacing)
         has_axis = Base.setindex(has_axis, true, axis)
     end
     count == 0 && return nothing
+    column === _stacked_height && count > 1 && return nothing
     nx = ny = kappa = locality = weight = zero(T)
     for index in 1:count
         c = candidates[index]

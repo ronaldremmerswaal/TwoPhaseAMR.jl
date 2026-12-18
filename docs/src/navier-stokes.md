@@ -26,12 +26,19 @@ has poor mixed-level accuracy. `amr_interface_scheme` can still be overridden
 with any compatible non-Upwind scheme.
 
 For two-phase flow, directionally split Weymouth--Yue interface advection first
-computes the liquid and gas volumes crossing every centred face. The momentum
-stage interpolates those same volume fluxes to staggered control volumes and
-advects the two intrinsic phase velocities with CTU upwinding near the
-interface. Only intrinsic velocity is stored. Compatible phase scalars follow
-the same construction, so a scalar equal to one in either phase is recovered
-exactly. Intrinsic recovery divides only above `sqrt(eps(T))` phase fraction.
+computes the liquid and gas volumes crossing every centred face. Staggered
+momentum transport interpolates those volume fluxes to staggered control
+volumes. By default, the solver transports velocity explicitly in each
+sweep, with CTU upwinding near the interface. Compatible phase scalars
+follow the same construction. Intrinsic recovery in this split update
+divides only above the interface's fraction floor.
+
+Alternatively, [`SymmetryPreserving`](@ref) uses one linearly implicit
+momentum solve after both sweeps (see below). The
+[aperture models](two-velocity-verification.md#Experimental-aperture-methods)
+use their own centred Reynolds operators. Flux MM requires
+`SymmetryPreserving()` and selects it by default. Leave `scheme` and
+`amr_interface_scheme` unset for Geometric MM.
 
 The generic user force `f` is sampled at the time midpoint and added to the
 transported state before diffusion in both models. Construct a flow with
@@ -205,6 +212,64 @@ add their solved increments to the supplied pressure and expect an input
 velocity already predicted with that pressure. Repeatedly projecting an
 unpredicted velocity with a reused pressure field therefore accumulates
 impulses; pass fresh zero pressure for an absolute velocity projection.
+
+### Symmetry-preserving momentum transport
+
+To select the full-step solve for the one-velocity model or for two velocities
+with `CMDGFMProjection()` or `MimeticProjection()`, pass
+`numerics=NavierStokesOptions(advection=AdvectionOptions(scheme=SymmetryPreserving()))`
+to `FlowSimulation`, or `scheme=SymmetryPreserving()` to the keyword
+`NavierStokesSystem` constructor. Use this same choice on all connections;
+a different `amr_interface_scheme` is an error. This is a two-phase momentum
+method, not a single-phase flux interpolant. Passive cell and staggered
+scalars still use the standard split `LaxWendroff()` / `MonotonizedCentral()`
+update.
+
+For each velocity component, let ``m_i^0,m_i^1`` be the physical masses on
+the old and new staggered volumes. ``J_{ij}`` is the signed mass transported
+from ``i`` to ``j`` over the step, using the same algebraic interpolation
+of the WY fluxes as the split scheme. Add the density-weighted liquid and gas
+contributions for a shared velocity; solve separately for each phase for two
+velocities. For each phase, if either adjacent **final** staggered fraction
+is below `ctu_threshold` (default ``1/2``), use corner transport upwind
+(CTU) for that phase. Upwind each signed partial mass flux *before*
+summing. Let ``D_{ij}=D_{ji}`` be the sum of their absolute values over
+the phases using CTU, zero for a centred connection. With old and new
+velocities ``u_i,v_i``, the solve is
+
+```math
+m_i^1 v_i - m_i^0 u_i + \sum_j \left(
+J_{ij}\frac{y_i+y_j}{2}+D_{ij}\frac{y_i-y_j}{2}\right) = S_i z_i,
+\qquad S_i=m_i^1-m_i^0+\sum_j J_{ij}.
+```
+
+Use ``y_i=(u_i+v_i)/2`` on unchanged pure volumes and ``y_i=v_i`` otherwise,
+including at birth and disappearance. CTU still exchanges momentum when
+opposing partial fluxes cancel. On a newly occupied CTU row, the diagonal
+is the total incoming mass rather than half the net gain. No mass flux is
+modified. A slot empty at both times can carry through-flow between sweeps.
+Its trace averages the incoming donor traces from the preceding layer,
+starting with the supported slots. If a residual connection has no such
+inflow, use the absolute transferred masses in that layer. The transpose
+of this same interpolation distributes its balance to them. No positive
+phase mass is dropped. ``S_i`` measures dilation and fraction snapping:
+a positive gain on an old mass carries ``z_i=u_i``, otherwise ``z_i=y_i``.
+
+In a closed transport step the net momentum change is ``\sum_i S_i z_i``.
+For the diagonal staggered kinetic energy ``E=\sum_i m_i u_i^2/2``, the change is
+
+```math
+E^1-E^0 =
+\sum_i S_i y_i (z_i-y_i/2)
+-\frac12\sum_{i\text{ using the terminal trace}}m_i^0(v_i-u_i)^2
+-\frac12\sum_{\{i,j\}}D_{ij}(y_i-y_j)^2.
+```
+
+Each connection is counted once. Source-free transport conserves momentum.
+The centred midpoint bulk contributes no energy loss; the terminal time
+rule and CTU dissipate separately. This statement concerns advection before
+boundary enforcement, forces, viscosity and pressure projection. It is not
+an identity for a complete time step or for a different kinetic metric.
 
 ### Two-velocity projection
 

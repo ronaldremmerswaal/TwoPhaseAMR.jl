@@ -1240,7 +1240,7 @@ end
 
         # No usable height or centroid samples: force the real fallback path.
         unavailable = fill(NaN, mesh.block_size .+ 8)
-        TwoPhaseAMR._reconstruct_interface_cell!(field, unavailable, 1, 4, 4)
+        TwoPhaseAMR._reconstruct_interface_cell!(field, unavailable, 1, 4, 4, false)
         @test TwoPhaseAMR._get(field.reconstruction, target) == 3
         @test (
             TwoPhaseAMR._get(field.normal_x, target),
@@ -1296,7 +1296,7 @@ end
         @test isnothing(constrained)
         if !isnothing(plane)
             TwoPhaseAMR._reconstruct_interface_cell!(
-                field, values, 1, target.i, target.j,
+                field, values, 1, target.i, target.j, false,
             )
             @test TwoPhaseAMR._get(field.reconstruction, target) == 2
             @test TwoPhaseAMR._get(field.curvature, target) ==

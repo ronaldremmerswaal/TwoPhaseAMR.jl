@@ -234,7 +234,11 @@ function FlowSimulation(
                 "a two-velocity FlowSimulation requires an interface",
             )
         )
-        _mark_inactive_phase_velocities!(velocity, solver.two_phase.interface)
+        if solver.two_phase.pressure_projection isa AbstractApertureProjection
+            _mark_dry_apertures!(velocity, solver.two_phase.interface)
+        else
+            _mark_inactive_phase_velocities!(velocity, solver.two_phase.interface)
+        end
     end
     collection = DiagnosticCollection(T)
     flow = FlowSimulation{
@@ -411,7 +415,7 @@ function _flow_amr_workspace!(flow::FlowSimulation)
     if isnothing(cache) || cache.velocity !== flow.velocity ||
             cache.pressure !== flow.pressure || cache.system !== solver ||
             cache.adaptivity !== solver.adaptivity
-        amr = _navier_stokes_amr_workspace(flow.velocity, flow.pressure, solver)
+        amr = _navier_stokes_amr_workspace(flow.velocity, flow.pressure, solver, flow.workspace)
         flow.amr_cache = FlowAMRCache(
             flow.velocity, flow.pressure, solver, solver.adaptivity, amr,
         )

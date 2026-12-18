@@ -1015,21 +1015,25 @@ liquid minus cell, `-1`: liquid plus cell); with an embedded solid only open
 faces between cells with open volume. Cell fractions are snapped to exactly
 zero and one below the interface's fraction floor, so the test is exact."""
 function _mimetic_gridline_faces!(gridline, interface)
-    mesh = interface.mesh
-    geometry = interface.geometry
-    resize!(gridline, length(mesh.faces))
-    for (index, face) in pairs(mesh.faces)
-        minus = _conditional_fraction(interface, face.minus)
-        plus = _conditional_fraction(interface, face.plus)
-        gridline[index] = minus == 1 && iszero(plus) ? Int8(1) :
-            iszero(minus) && plus == 1 ? Int8(-1) : Int8(0)
-        isnothing(geometry) && continue
-        open = geometry.aperture[index] > 0 &&
-            _get(geometry.open_fraction, face.minus) > 0 &&
-            _get(geometry.open_fraction, face.plus) > 0
-        open || (gridline[index] = Int8(0))
+    faces = interface.mesh.faces
+    resize!(gridline, length(faces))
+    for (index, face) in pairs(faces)
+        gridline[index] = _mimetic_gridline_face(interface, face, index)
     end
     return gridline
+end
+
+@inline function _mimetic_gridline_face(interface, face, index)
+    geometry = interface.geometry
+    if !isnothing(geometry)
+        geometry.aperture[index] > 0 &&
+            _get(geometry.open_fraction, face.minus) > 0 &&
+            _get(geometry.open_fraction, face.plus) > 0 || return Int8(0)
+    end
+    minus = _conditional_fraction(interface, face.minus)
+    plus = _conditional_fraction(interface, face.plus)
+    return minus == 1 && iszero(plus) ? Int8(1) :
+        iszero(minus) && plus == 1 ? Int8(-1) : Int8(0)
 end
 
 """`result = 𝓜 values` with the assembled metric."""
@@ -1721,9 +1725,9 @@ Exchanging the phase labels exchanges the potentials (`ψ → -ψ`, `I → 1 - I
 away from `C = ½`), negates `H_f` and exchanges `b^π` with `a^π - b^π`, which
 gives every value the same `f^π`: the force is symmetric in the labels. An
 identified grid-line value (one value for both phases on a face between a
-pure liquid and a pure gas cell) gets the common jump `σ κ_f [I]_f |f|` with
-the face curvature of [`surface_tension!`](@ref) (or the prescribed
-`curvature`)."""
+pure liquid and a pure gas cell) gets the common jump `σ κ_f [I]_f` integrated
+over the open part of the face, with the face curvature of
+[`surface_tension!`](@ref) (or the prescribed `curvature`)."""
 function _mimetic_capillary_rhs!(
         workspace::MimeticProjectionWorkspace{T}, solver::MimeticProjectionSolver{T}, velocity, potential;
         sigma, formulation, curvature, gravity,
@@ -1750,7 +1754,9 @@ function _mimetic_capillary_rhs!(
             if isnothing(value)
                 unresolved += 1
             else
-                rhs[liquid] = sigma * value * jump * entry.area
+                # Both phases share one normal value. Its divergence column
+                # carries the total open length, also at a solid contact.
+                rhs[liquid] = sigma * value * jump * entry.area * assembly.dof_aperture[liquid]
             end
             continue
         end

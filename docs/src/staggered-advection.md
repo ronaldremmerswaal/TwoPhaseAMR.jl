@@ -231,8 +231,10 @@ upwind discretization. Use one of the limited three-point schemes at refinement
 interfaces, and select a limited bulk `scheme` as well when monotonicity is more
 important than the lower dissipation of Lax--Wendroff.
 
-The public scheme values are `Upwind()`, `Centred()`, `LaxWendroff()`,
+The public flux interpolants are `Upwind()`, `Centred()`, `LaxWendroff()`,
 `Fromm()`, `Minmod()`, `MonotonizedCentral()`, `VanLeer()`, and `Superbee()`.
+[`SymmetryPreserving`](@ref) is a separate full-step method for two-phase
+momentum, not an interpolant for these single-phase operators.
 For Lax--Wendroff and the three-point
 schemes, `convection!` evaluates the effective split-step rate and `advect!`
 applies the split conservative update.

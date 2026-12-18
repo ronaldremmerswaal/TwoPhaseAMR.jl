@@ -5,8 +5,9 @@
 #   julia --project=benchmark benchmark/two_velocity/run.jl [options]
 #
 #   --tier=1,2,3          tiers to run (default 1)
-#   --methods=a,b,...     cmdgfm, cmdgfm_constant, mimetic, one_velocity (default all;
-#                         tier 1 has no one-velocity cases)
+#   --methods=a,b,...     default: cmdgfm, cmdgfm_constant, mimetic, one_velocity
+#                         opt-in: flux_mimetic, flux_mimetic_weighted, geometric_mimetic
+#                         (tier 1 has no one-velocity cases)
 #   --resolutions=32,64   tier-1 resolutions (default 32,64,128)
 #   --impact=32:1,64:1    tier-3 impact cases n:member (default 32:1,...,32:5,64:1)
 #   --output=DIR          results.toml and results.md (default benchmark/two_velocity/output)
@@ -41,8 +42,9 @@ function main(args)
     options = parse_options(args)
     tiers = parse_list(x -> parse(Int, x), get(options, "tier", "1"))
     all(in((1, 2, 3)), tiers) || error("tiers are 1, 2 and 3")
-    names = parse_list(Symbol, get(options, "methods", join((m.name for m in METHODS), ',')))
+    names = haskey(options, "methods") ? parse_list(Symbol, options["methods"]) : [m.name for m in DEFAULT_METHODS]
     methods = method.(names)
+    any(aperture_only, methods) && @warn APERTURE_NOTE
     resolutions = parse_list(x -> parse(Int, x), get(options, "resolutions", "32,64,128"))
     impact = parse_list(get(options, "impact", join(("$n:$m" for (n, m) in IMPACT_CASES), ','))) do item
         n, member = parse.(Int, split(item, ':'))
@@ -67,6 +69,8 @@ function main(args)
     println("Tables:  ", write_markdown(joinpath(output, "results.md"), suite))
     baseline = joinpath(@__DIR__, "baseline.toml")
     if haskey(options, "record")
+        any(aperture_only, methods) && (isempty(options["record"]) || abspath(options["record"]) == baseline) &&
+            error("use --record=PATH with a separate baseline for opt-in aperture methods")
         isempty(options["record"]) || (baseline = options["record"])
         println("Baseline recorded: ", record_baseline!(baseline, suite))
     end

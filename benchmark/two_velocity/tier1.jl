@@ -26,7 +26,7 @@ function lab_case(m::Method, n, levelset; density = (1.0, 1.0), lipschitz = 1.0,
     mesh = lab_mesh(n; periodic)
     interface = InterfaceField(mesh, levelset; lipschitz)
     solver, workspace = projection_solver(m, interface, density)
-    return (; mesh, interface, solver, workspace, density)
+    return (; mesh, interface, solver, workspace, density, aperture_only = aperture_only(m))
 end
 
 velocity_pair(mesh, liquid, gas) = (
@@ -40,16 +40,42 @@ function lab_project!(case, velocity; dt = 1.0, tolerance = PROJECTION_TOLERANCE
         velocity, pressure, case.solver, dt, case.workspace;
         tolerance, max_iterations = PROJECTION_ITERATIONS,
     )
-    return checked(stats), pressure
+    checked(stats)
+    if case.aperture_only
+        apertures = TP._current_phase_face_apertures!(case.interface)
+        for p in 1:2, i in eachindex(apertures[p])
+            u = velocity[p].interior[i]
+            if apertures[p][i] > 0
+                isfinite(u) || error("nonfinite velocity on wet face $i, phase $p")
+            else
+                isnan(u) || error("unexpected velocity on dry face $i, phase $p")
+            end
+        end
+    end
+    return stats, pressure
 end
 
-"""Face data of the projection (fractions, masses, apertures, mixed faces;
-the internal `TwoPhaseAMR._projection_face_data` shared by both projections)."""
-face_data(case) = TP._projection_face_data(case.solver, case.workspace)
+wetted_pair(data, i) = data.liquid_aperture[i] > 1.0e-12 && data.gas_aperture[i] > 1.0e-12
+
+"""Keep the laboratory mass weights, but measure jumps only on pairs of unknowns."""
+function face_data(case)
+    data = TP._projection_face_data(case.solver, case.workspace)
+    if case.aperture_only
+        filter!(i -> wetted_pair(data, i), data.mixed)
+        isempty(data.mixed) && error("no wetted pairs for the jump diagnostic")
+    end
+    return data
+end
 
 jumps(velocity) = velocity[2].interior .- velocity[1].interior
 
-created_jump(velocity) = maximum((abs(x) for x in jumps(velocity) if isfinite(x)); init = 0.0)
+function created_jump(m, case, velocity)
+    if aperture_only(m)
+        data = face_data(case)
+        return maximum(i -> abs(velocity[2].interior[i] - velocity[1].interior[i]), data.mixed)
+    end
+    return maximum((abs(x) for x in jumps(velocity) if isfinite(x)); init = 0.0)
+end
 
 finite_maximum(values) = maximum((abs(x) for x in values if isfinite(x)); init = 0.0)
 
@@ -105,7 +131,7 @@ function tier1_t1!(suite, m)
             change = maximum(
                 finite_maximum(velocity[p].interior .- initial[p].interior) for p in 1:2
             )
-            record!(suite, 1, "T1", case_name, n, m, "max_jump", created_jump(velocity); atol = 1.0e-10)
+            record!(suite, 1, "T1", case_name, n, m, "max_jump", created_jump(m, case, velocity); atol = 1.0e-10)
             record!(suite, 1, "T1", case_name, n, m, "max_change", change; atol = 1.0e-10)
         end
     end
@@ -192,15 +218,20 @@ function tier1_t2t3!(suite, m)
                     den += mass
                 end
             end
-            e2, _ = kweighted(data, e; minfrac = 0.05)
-            wet(i) = data.liquid_aperture[i] > 1.0e-12 && data.gas_aperture[i] > 1.0e-12
-            e2w, _ = kweighted(data, e; keep = wet)
-            e2s, _ = kweighted(data, e; keep = i -> !wet(i))
             rest = test === :gravity && density[1] == density[2]
             atol = rest ? 1.0e-8 : 0.0
-            record!(suite, 1, group, case_name, n, m, "e2", e2; atol)
-            record!(suite, 1, group, case_name, n, m, "e2_wetted", e2w; atol)
-            record!(suite, 1, group, case_name, n, m, "e2_slaved", e2s; atol)
+            if aperture_only(m)
+                e2w, _ = kweighted(data, e)
+                record!(suite, 1, group, case_name, n, m, "e2_wetted", e2w; atol)
+            else
+                e2, _ = kweighted(data, e; minfrac = 0.05)
+                wet(i) = wetted_pair(data, i)
+                e2w, _ = kweighted(data, e; keep = wet)
+                e2s, _ = kweighted(data, e; keep = i -> !wet(i))
+                record!(suite, 1, group, case_name, n, m, "e2", e2; atol)
+                record!(suite, 1, group, case_name, n, m, "e2_wetted", e2w; atol)
+                record!(suite, 1, group, case_name, n, m, "e2_slaved", e2s; atol)
+            end
             record!(suite, 1, group, case_name, n, m, "extension", sqrt(num / den); atol)
             rest && record!(
                 suite, 1, group, case_name, n, m, "max_u",
@@ -279,7 +310,7 @@ function tier1_t5!(suite, m)
             lab_project!(case, velocity)
             # The rest state is exact: values at the projection tolerance are
             # equal (CMDGFM removes a single-valued gradient to round-off).
-            record!(suite, 1, "T5", case_name, n, m, "max_jump", created_jump(velocity) / scale; atol = 1.0e-8)
+            record!(suite, 1, "T5", case_name, n, m, "max_jump", created_jump(m, case, velocity) / scale; atol = 1.0e-8)
             record!(
                 suite, 1, "T5", case_name, n, m, "max_u",
                 maximum(finite_maximum(velocity[p].interior) for p in 1:2) / scale; atol = 1.0e-8,
@@ -297,9 +328,12 @@ METRIC_DESCRIPTIONS["T7/mean_ratio"] = "max|ū⁺|/max|ū*| of the mass-weighted
 METRIC_DESCRIPTIONS["T7/p_rms_centre"] = "rms pressure error at the cell centres, mean removed"
 METRIC_DESCRIPTIONS["T7/p_rms_point"] = "rms pressure error at the method's pressure points, mean removed"
 
-"""Pressure points of the projection: the mimetic metric's (the chord
-points of cut cells), the cell centres otherwise."""
+"""Pressure points of the projection's metric, or cell centres for CMDGFM."""
 function pressure_point(case, cell, x, y)
+    if case.aperture_only
+        points = case.workspace.op.s.points
+        return (points[cell, 1], points[cell, 2])
+    end
     case.workspace isa MimeticProjectionWorkspace || return (x, y)
     assembly = case.workspace.assembly
     return (assembly.pressure_x[cell], assembly.pressure_y[cell])
@@ -315,8 +349,16 @@ function gradient_case!(suite, m, group, case_name, n, density, levelset, lipsch
         )
         fill!(velocity[1].boundary, 0.0)
         fill!(velocity[2].boundary, 0.0)
-        TP._mark_inactive_phase_velocities!(velocity, case.interface)
         data = face_data(case)
+        if aperture_only(m)
+            # Apply the projected support to the predictor as well, including
+            # the single-phase faces in the mean-velocity denominator.
+            for (p, aperture) in enumerate((data.liquid_aperture, data.gas_aperture)), i in eachindex(aperture)
+                iszero(aperture[i]) && (velocity[p].interior[i] = NaN)
+            end
+        else
+            TP._mark_inactive_phase_velocities!(velocity, case.interface)
+        end
         e0, _ = kweighted(data, jumps(velocity))
         ub0 = maximum(abs, mean_velocity(data, velocity))
         _, pressure = lab_project!(case, velocity)
@@ -406,6 +448,8 @@ end
 
 METRIC_DESCRIPTIONS["T7/p_l2"] = "volume-weighted rms pressure error at the cell centres, gauge aligned"
 METRIC_DESCRIPTIONS["T7/p_linf"] = "largest pressure error at the cell centres, gauge aligned"
+METRIC_DESCRIPTIONS["T7/p_point_l2"] = "rms pressure error at the method's pressure points, gauge aligned"
+METRIC_DESCRIPTIONS["T7/p_point_linf"] = "largest pressure error at the method's pressure points, gauge aligned"
 METRIC_DESCRIPTIONS["T7/grad_l2"] = "phase-fraction-weighted rms error of the realised phase pressure gradients ρ(u* − u⁺)/Δt"
 METRIC_DESCRIPTIONS["T7/grad_linf"] = "largest realised phase-gradient error (phase fraction > √eps)"
 METRIC_DESCRIPTIONS["T7/xi_l2"] = "rms error of the scaled gradient jump ξ = [∇p/ρ] on the mixed faces"
@@ -434,13 +478,24 @@ function manufactured_case!(suite, m, n, density)
         _, pressure = lab_project!(case, velocity)
         # Gauge-aligned pressure (volume-weighted mean offset removed).
         error = Float64[]
+        point = aperture_only(m) ? Float64[] : nothing
         for (b, _) in pairs(mesh.blocks), jj in 1:mesh.block_size[2], ii in 1:mesh.block_size[1]
             x, y = cellcenter(mesh, b, ii, jj)
-            push!(error, interior(pressure, b)[ii, jj] - manufactured_pressure(x, y))
+            value = interior(pressure, b)[ii, jj]
+            push!(error, value - manufactured_pressure(x, y))
+            if !isnothing(point)
+                xy = pressure_point(case, length(error), x, y)
+                push!(point, value - manufactured_pressure(xy...))
+            end
         end
         error .-= sum(error) / length(error)
         record!(suite, 1, "T7", case_name, n, m, "p_l2", sqrt(sum(abs2, error) / length(error)))
         record!(suite, 1, "T7", case_name, n, m, "p_linf", maximum(abs, error))
+        if !isnothing(point)
+            point .-= sum(point) / length(point)
+            record!(suite, 1, "T7", case_name, n, m, "p_point_l2", sqrt(sum(abs2, point) / length(point)))
+            record!(suite, 1, "T7", case_name, n, m, "p_point_linf", maximum(abs, point))
+        end
         # Realised phase gradients and their scaled jump.
         data = face_data(case)
         volumes = mesh.face_dual_volumes

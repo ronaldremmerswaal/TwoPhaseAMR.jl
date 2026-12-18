@@ -1,0 +1,273 @@
+"""
+Construct the volume-weighted wet inertia and transport phase momentum
+between successive interface geometries using the geometric volume fluxes
+and the change in the velocity reconstruction.
+"""
+module WetTransport
+using LinearAlgebra, SparseArrays
+import ..TwoPhaseAMR as TP
+const WetGeometry = TP.WetGeometry
+
+# Opposing aperture normals identify a fold in the interface. Extend its
+# weight through just one ring of mixed squares, not across a solid border.
+function fold_stabilization(s)
+    t, V = s.topology, s.V
+    n, nc = length(s.mesh.faces), size(V, 1)
+    square(c) = V[c, 1] + V[c, 2] >= (1 - 8eps()) * t.spacing[c]^2
+    open_face(f) = s.apertures[f] + s.apertures[n + f] >= 1 - 8eps()
+    N = zeros(2, nc)
+    for (f, face) in pairs(s.mesh.faces)
+        d, area = face.axis, s.apertures[f] * t.area[f]
+        N[d, t.face_cells[1, f]] += area
+        N[d, t.face_cells[2, f]] -= area
+    end
+    magnitude = zeros(nc)
+    for c in 1:nc
+        V[c, 1] > 0 && V[c, 2] > 0 && square(c) || continue
+        # The aperture sum represents the interface normal only on a
+        # closed grid boundary. An embedded wall can have a positive face
+        # index even though all or part of that side is impermeable.
+        all(f -> f > 0 && open_face(f), view(t.sides, :, c)) || continue
+        all(f -> iszero(f) || open_face(f), view(t.second, :, c)) || continue
+        a = norm(view(N, :, c))
+        a > 1.0e-10 * t.spacing[c] && (magnitude[c] = a)
+    end
+    turn = zeros(nc)
+    for f in 1:n
+        i, j = t.face_cells[1, f], t.face_cells[2, f]
+        magnitude[i] > 0 && magnitude[j] > 0 && open_face(f) || continue
+        a = dot(view(N, :, i), view(N, :, j))
+        a < -1.0e-10 * t.area[f]^2 || continue
+        w = -a / (magnitude[i] * magnitude[j])
+        turn[i] = max(turn[i], w)
+        turn[j] = max(turn[j], w)
+    end
+    all(iszero, turn) && return nothing
+    mark = copy(turn)
+    for f in 1:n
+        i, j = t.face_cells[1, f], t.face_cells[2, f]
+        open_face(f) || continue
+        magnitude[i] > 0 && (mark[i] = max(mark[i], turn[j]))
+        magnitude[j] > 0 && (mark[j] = max(mark[j], turn[i]))
+    end
+
+    # Penalize only same-phase jumps of the reconstructed cell velocity.
+    rows, cols, values = Int[], Int[], Float64[]
+    k = 0
+    for f in 1:n
+        i, j = t.face_cells[1, f], t.face_cells[2, f]
+        w = max(mark[i], mark[j])
+        w > 0 && square(i) && square(j) && open_face(f) || continue
+        for p in 1:2
+            a, b = V[i, p], V[j, p]
+            a > 0 && b > 0 && s.apertures[f + (p - 1) * n] > 0 || continue
+            fraction = min(a / t.spacing[i]^2, b / t.spacing[j]^2)
+            weight = sqrt(s.density[p] * w * t.area[f]^2 * (1 - fraction))
+            for d in 1:2
+                k += 1
+                push!(rows, k, k)
+                push!(cols, 4(i - 1) + 2(p - 1) + d, 4(j - 1) + 2(p - 1) + d)
+                push!(values, weight, -weight)
+            end
+        end
+    end
+    iszero(k) && return nothing
+    R = dropzeros!(sparse(rows, cols, values, k, size(s.Q, 1)) * s.Q)
+    # A missing component or prescribed normal can spoil constant reproduction.
+    # Test the unweighted jump, independently of mesh size and phase density.
+    translation = R * s.Z
+    keep = findall(r -> norm(view(translation, r, :)) < 1.0e-10 * values[2r - 1], 1:k)
+    length(keep) == k || (R = R[keep, :])
+    return R' * R
+end
+
+# Symmetric uses the upper triangle. Mirror it while accumulating the
+# already summed Q' (V I - G) Q correction into the endpoint metric.
+function symmetric_sum!(previous, A, correction, scratch)
+    I, J, V = WetGeometry.triplets(previous)
+    for B in (A, correction)
+        isnothing(B) && continue
+        for j in axes(B, 2), k in nzrange(B, j)
+            i = rowvals(B)[k]
+            i > j && continue
+            v = nonzeros(B)[k]
+            push!(I, i); push!(J, j); push!(V, v)
+            if i != j
+                push!(I, j); push!(J, i); push!(V, v)
+            end
+        end
+    end
+    return dropzeros!(WetGeometry.assemble_csc!(scratch, I, J, V, size(A)...))
+end
+
+# Replace the shared-trace Gram weights by true VOF cell masses, retaining
+# the compatible nonconstant modes and positive-aperture donor ties.
+function volume(
+        s; check = true, scratch = nothing, previous = nothing,
+        work = WetGeometry.AssemblyScratch(), Qt = nothing
+    )
+    rows, cols, values = map(empty!, work.correction)
+    for c in axes(s.V, 1), p in 1:2, i in 1:2, j in 1:2
+        δ = (i == j ? s.V[c, p] : 0.0) - s.G[i, j, p, c]
+        iszero(δ) && continue
+        row = 4(c - 1) + 2(p - 1)
+        push!(rows, row + i); push!(cols, row + j); push!(values, s.density[p] * δ)
+    end
+    n = size(s.Q, 1)
+    correction = nothing
+    if !isempty(values)
+        isnothing(Qt) && (Qt = TP._cmdgfm_transpose!(work.Qt, s.Q, work.index))
+        block = WetGeometry.assemble_csc!(scratch, rows, cols, values, n, n)
+        work.product = WetGeometry.product!(work.product, Qt, block, scratch)
+        correction = WetGeometry.product!(block, work.product, s.Q, scratch)
+    end
+    M = symmetric_sum!(isnothing(previous) ? nothing : previous.M, s.M, correction, scratch)
+    fold = fold_stabilization(s)
+    isnothing(fold) || (M += fold)
+    if check
+        band = Int[]
+        for j in s.wet
+            M[j, j] > 0 || return (; accepted = false, reason = :positivity)
+            length(nzrange(M, j)) > 1 && push!(band, j)
+        end
+        isempty(band) || isposdef(Symmetric(WetGeometry.restrict(M, band))) ||
+            return (; accepted = false, reason = :positivity)
+    end
+    mass = isnothing(previous) ? Vector{Float64}(undef, n) : previous.mass
+    for c in axes(s.V, 1), p in 1:2
+        k = 4(c - 1) + 2p
+        mass[k - 1] = mass[k] = s.V[c, p] * s.density[p]
+    end
+    T = isnothing(previous) ? spzeros(size(M)...) : previous.T
+    return (; accepted = true, count = 0, max_support = 0, M, T, mass)
+end
+
+# K is the skew part of centred cell momentum transfer. F already includes dt.
+# No interpolation to dual faces or division by a staggered fraction.
+function cell_flux(s, flux, work = nothing)
+    n = 4size(s.V, 1)
+    capacity = 8length(s.mesh.faces)
+    if isnothing(work)
+        rows, cols, values = Int[], Int[], Float64[]
+        out, scratch = zeros(n), nothing
+    else
+        rows, cols, values = work.skew.colptr, rowvals(work.skew), nonzeros(work.skew)
+        out, scratch = fill!(resize!(work.source, n), 0.0), work.scratch
+    end
+    resize!(rows, capacity); resize!(cols, capacity); resize!(values, capacity)
+    count = 0
+    for f in eachindex(s.mesh.faces), p in 1:2
+        F = flux[p][f] * s.density[p]
+        iszero(F) && continue
+        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        for d in 1:2
+            a, b = 4(i - 1) + 2(p - 1) + d, 4(j - 1) + 2(p - 1) + d
+            rows[count + 1], cols[count + 1], values[count + 1] = a, b, F / 2
+            rows[count + 2], cols[count + 2], values[count + 2] = b, a, -F / 2
+            count += 2
+            out[a] += F; out[b] -= F
+        end
+    end
+    K = WetGeometry.assemble_csc!(
+        scratch, resize!(rows, count), resize!(cols, count),
+        resize!(values, count), n, n
+    )
+    isnothing(work) || (work.skew = K)
+    return K, out
+end
+
+# Merge the ordered columns once. Rows present at only one endpoint
+# use that endpoint at both times; absent endpoint traces do not enter.
+function endpoint_maps!(w, A, B, active0, active1)
+    m, n = size(A)
+    for matrix in (w.mid, w.change)
+        resize!(matrix.colptr, n + 1)[1] = 1
+        empty!(rowvals(matrix))
+        empty!(nonzeros(matrix))
+    end
+    for j in 1:n
+        a, b = A.colptr[j], B.colptr[j]
+        stop0, stop1 = A.colptr[j + 1], B.colptr[j + 1]
+        while a < stop0 || b < stop1
+            r0 = a < stop0 ? rowvals(A)[a] : m + 1
+            r1 = b < stop1 ? rowvals(B)[b] : m + 1
+            r = min(r0, r1)
+            x = r == r0 ? nonzeros(A)[a] : 0.0
+            y = r == r1 ? nonzeros(B)[b] : 0.0
+            a += r == r0
+            b += r == r1
+            active0[r] || active1[r] || continue
+            active0[r] || (x = y)
+            active1[r] || (y = x)
+            if !iszero(x + y)
+                push!(rowvals(w.mid), r)
+                push!(nonzeros(w.mid), (x + y) / 2)
+            end
+            if x != y
+                push!(rowvals(w.change), r)
+                push!(nonzeros(w.change), y - x)
+            end
+        end
+        w.mid.colptr[j + 1] = length(rowvals(w.mid)) + 1
+        w.change.colptr[j + 1] = length(rowvals(w.change)) + 1
+    end
+    w.mid = SparseMatrixCSC(m, n, w.mid.colptr, rowvals(w.mid), nonzeros(w.mid))
+    w.change = SparseMatrixCSC(m, n, w.change.colptr, rowvals(w.change), nonzeros(w.change))
+    return w.mid, w.change
+end
+
+# Δ(m Q) = Δm Qmid + mmid ΔQ. Extend only the test map in time across
+# an empty endpoint: a zero-mass phase has no old velocity to sample.
+function transport_maps(b, a, p, q, flux, work = nothing)
+    K, out = cell_flux(b, flux, work)
+    # Initial data need not be projected. WY has a frozen dilation source;
+    # use the actual mass change, including the two directional sweeps and
+    # fraction snapping. It vanishes for an exactly solenoidal carrier.
+    source = out
+    @. source = q.mass - p.mass + source
+    Q0 = p.mass .> 0
+    Q1 = q.mass .> 0
+    if isnothing(work)
+        old = Diagonal(Q0) * b.Q + Diagonal(.!Q0 .& Q1) * a.Q
+        new = Diagonal(Q1) * a.Q + Diagonal(.!Q1 .& Q0) * b.Q
+        mid = (old + new) / 2
+        change = dropzeros!(new - old)
+    else
+        mid, change = endpoint_maps!(work, b.Q, a.Q, Q0, Q1)
+    end
+    # A split corner transfer can pass through an empty cell in the
+    # intermediate sweep. Its zero-mass trace uses the through-flow donors,
+    # not a stored velocity of an absent phase.
+    active = Q0 .| Q1
+    transit = Int[]
+    for i in eachindex(active)
+        active[i] || isempty(nzrange(K, i)) || push!(transit, i)
+    end
+    if !isempty(transit)
+        from, to, weights = Int[], Int[], Float64[]
+        for i in transit
+            total = 0.0
+            for k in nzrange(K, i)
+                j = rowvals(K)[k]
+                active[j] && (total += abs(nonzeros(K)[k]))
+            end
+            iszero(total) && continue
+            for k in nzrange(K, i)
+                j = rowvals(K)[k]
+                active[j] || continue
+                push!(from, i); push!(to, j); push!(weights, abs(nonzeros(K)[k]) / total)
+            end
+        end
+        mid += sparse(from, to, weights, size(K)...) * mid
+    end
+    return K, source, mid, change
+end
+
+function transport(b, a, p, q, flux)
+    K, source, mid, change = transport_maps(b, a, p, q, flux)
+    B = change' * Diagonal((p.mass + q.mass) / 2) * mid + q.T - p.T
+    C = mid' * (K - Diagonal(source / 2)) * mid - ((q.M - p.M) + B - B') / 2
+    dropzeros!(C)
+    return C
+end
+end

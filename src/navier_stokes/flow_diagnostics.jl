@@ -71,7 +71,7 @@ function _summary_property(io::IO, label, value; indent = "  ")
 end
 
 const _TwoVelocityProjectionStats =
-    Union{CMDGFMProjectionStats, MimeticProjectionStats}
+    Union{CMDGFMProjectionStats, MimeticProjectionStats, ApertureProjectionStats}
 const _ProjectionSummaryStats =
     Union{LinearSolverStats, _TwoVelocityProjectionStats}
 
@@ -122,6 +122,10 @@ _projection_summary_fields(::CMDGFMProjectionStats) = (
 _projection_summary_fields(::MimeticProjectionStats) = (
     :preconditioner, :mixture_divergence, :mixture_volume_defect,
     :energy_identity_defect, :gridline_faces,
+)
+_projection_summary_fields(::ApertureProjectionStats) = (
+    :mixture_divergence, :intrinsic_divergence, :mixture_volume_defect, :energy_identity_defect,
+    :gridline_faces, :film_normals, :polygon_cells, :virtual_cells, :fitted_normal_cells,
 )
 function _print_projection_summary(
         io::IO, run::ProjectionRunStats, stats::_ProjectionSummaryStats,
@@ -183,7 +187,15 @@ function _print_physics_summary(io::IO, flow::FlowSimulation)
     _summary_property(io, "density", density)
     _summary_property(io, "dynamic viscosity", viscosity)
     _summary_property(io, "boundary", nameof(typeof(solver.boundary)))
-    _summary_property(io, "advection", nameof(typeof(solver.options.advection.scheme)))
+    aperture = flow.velocity isa TwoPhaseVelocity && model.pressure_projection isa AbstractApertureProjection
+    advection = if !aperture
+        nameof(typeof(solver.options.advection.scheme))
+    elseif model.pressure_projection isa FluxMimeticProjection
+        "SymmetryPreserving (centred Reynolds, linearly implicit)"
+    else
+        "centred Reynolds (linearly implicit)"
+    end
+    _summary_property(io, "advection", advection)
     _summary_property(io, "embedded geometry", !isnothing(solver.geometry))
     isnothing(model) && return nothing
     _summary_property(io, "surface tension", model.sigma)

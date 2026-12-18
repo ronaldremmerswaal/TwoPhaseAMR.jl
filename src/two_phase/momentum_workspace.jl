@@ -128,7 +128,6 @@ function _validate_phase_momentum!(
     workspace.interface === field || throw(
         ArgumentError("momentum workspace belongs to a different interface"),
     )
-    _prepare_momentum_advection!(workspace, source)
     return workspace
 end
 

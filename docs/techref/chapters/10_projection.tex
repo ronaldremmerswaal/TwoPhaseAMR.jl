@@ -6,7 +6,7 @@ step, the forces and the boundary values at $\timevar^{\timelevel{n+1}}$, is
 corrected by a pressure gradient so that the end-of-step velocity satisfies
 the discrete incompressibility constraint and, with two velocities, a discrete
 condition on the normal velocity jump at the interface; this is step T5 of
-the thesis~\thesis{\S7.2}. Two projections are implemented: the Poisson
+the thesis~\thesis{\S7.2}. The two default projections are the Poisson
 projection of a shared velocity (one phase, or two phases with one velocity),
 and the projection of the intrinsic phase velocities by the conservative
 multidimensional ghost-fluid method (CMDGFM)~\thesis{\S7.3}. Both are
@@ -14,10 +14,10 @@ incremental: the step first subtracts the gradient of the previous pressure
 from the predictor, and the projection, written in
 \cref{sec:projection:one,sec:projection:two,sec:projection:cmdgfm} for a
 predictor $\velo^{\stage{3}}$ and a pressure $\pres$, then solves for the
-pressure increment (\cref{sec:projection:pressure-update}). An optional third
-projection, the mimetic cut-cell projection of the intrinsic phase velocities,
-is absolute and limited to uniform meshes without solids
-(\cref{sec:projection:mimetic}). This chapter states the continuous
+pressure increment (\cref{sec:projection:pressure-update}). The optional
+mimetic cut-cell and flux mimetic projections are absolute; the latter
+constrains the volume carrier rather than the intrinsic velocities
+(\cref{sec:projection:mimetic,sec:projection:flux-mm}). This chapter states the continuous
 constraints, the discrete constraints and pressure maps, the matrices and
 right-hand sides of the two systems with their gauges and the rules that
 select the jump unknowns and rows, the properties that hold exactly
@@ -1864,8 +1864,8 @@ curvatures of the cut cells are not averaged among themselves: replacing them
 by the weighted mean over a cut cell and its cut neighbours made the static
 drop violently unstable in the audit's runs (note \emph{Static drop
 stability}). An identified grid-line value (both cells pure) gets the common
-jump $\sigma\kappa_f\jump{I}_f\meas{f}$ with the face curvature
-of~\cref{ch:forces}. A face whose force needs a curvature that is not
+jump $\sigma\kappa_f\jump{I}_f$ times the open length of the face, with the
+face curvature of~\cref{ch:forces}. A face whose force needs a curvature that is not
 available gets no force and is counted in \code{unresolved_curvature_faces},
 as for the other projections. The projection has no options of its own.
 
@@ -2425,6 +2425,250 @@ bookings) brings it to rest, so the cause lies outside the booking of the
 difference term; it is not isolated. The static drop (the heavy phase
 inside) keeps late currents of $0.007$--$0.035$ in both labellings
 (\cref{sec:projection:mimetic}).
+
+\section{Flux mimetic projection}\label{sec:projection:flux-mm}
+\apitype{FluxMimeticProjection} (Flux MM) distinguishes the intrinsic
+velocity, which carries inertia, from the velocity used to transport phase
+volume. Pressure does work against the outflow of the latter. The method
+uses square cells (\code{Float64}, including 2:1 refinement), stationary
+impermeable walls and, where present, stationary embedded solids.
+The momentum step and the more restricted layer coupling are described in
+\cref{sec:momentum:flux-mm,sec:viscosity:layer-shear}.
+
+\emph{Physical and independent normals.}
+For $n$ interior faces, the physical vector $u$ holds the $n$ liquid
+normals followed by the $n$ gas normals, both in the positive coordinate
+directions. Only slots with positive phase aperture are read. Write
+$V_c^\phase$ for the open area times the conditional phase fraction and
+$\ell_f^\phase=\meas{f}\phaseaperture{\phase}{f}$ for the wet length.
+On an open face separating opposite pure cells both slots are wet over
+the full opening for inertia, but each counts for half the opening in
+the outflow. With $\ell_f^\phase$ henceforth denoting the latter lengths,
+\begin{equation}\label{eq:projection:flux-outflow}
+  (\mathsf D_{\mathrm{ap}}u)_c
+  =\sum_{f\in\faceset{c}\cap\facesint}\orient{c}{f}
+     \sum_\phase\ell_f^\phase u_f^\phase,\qquad
+  u=\mathsf L v,\qquad \mathsf B=\mathsf D_{\mathrm{ap}}\mathsf C .
+\end{equation}
+The lift $\mathsf L$ inserts the independent values $v$ in wet order,
+duplicating one normal on each such grid-line face. It also identifies
+the two normals on a fully open mixed face between full squares $i,j$
+if either phase lacks support or
+$(\ell_f^\phase)^2>2(V_i^\phase+V_j^\phase)$ for either phase.
+Support means a positive phase majority (ties included) in an incident
+cell or across another wet face, allowing one further transverse step in
+the same direction through a cell containing the phase. A through-going
+film also qualifies: both opposite faces along the face axis are wet.
+Identification retains both contributions to the momentum.
+
+\emph{Reconstruction and inertia.}
+For one cell and phase let $w$ collect outward speeds, so that a free
+entry is $\orient{c}{f}u_f^\phase$. Prescribed wall normals enter the
+geometry, with speed zero; restriction to free entries comes last.
+Use the physical side moments $\mathsf R$ and normals $\mathsf N$
+of~\cref{eq:projection:mimetic-gram}, rejecting a pressure point farther
+than $1.5h$ from the centre even when admissible, in favour of $\bar x_c$.
+Write $\mathsf Q_c$ for reconstruction of a cell velocity, \emph{not}
+the edge projector of~\cref{eq:projection:mimetic-local}. For a consistent
+positive definite Gram tensor,
+\[
+  \mathsf G=\mathsf N^\transpose\mathsf R,\qquad
+  \mathsf Q_c=\mathsf G^{-1}\mathsf R^\transpose,\qquad
+  \mathsf Q_c\mathsf N=I .
+\]
+For defective or singular moments fit the normal data instead:
+\begin{equation}\label{eq:projection:flux-fit}
+  \mathsf Q_c=\mathsf N^+,\qquad
+  \mathsf G=h^2\mathsf N^\transpose\mathsf N,\qquad
+  \mathsf Q_c^\transpose\mathsf G\mathsf Q_c
+    =h^2\mathsf P,\quad \mathsf P=\mathsf N\mathsf N^+ .
+\end{equation}
+In addition to the consistency test, the smallest eigenvalue of the
+symmetric part of the original $\mathsf G/h^2$ must exceed $10^{-10}$
+and the off-diagonal entries must agree to $10^{-12}$ times that
+eigenvalue to avoid a fit. The geometric $\mathsf R$ is saved
+\emph{before} fitting. Where $V_c^\phase>0$ and a coordinate has zero
+Gram weight, the reconstruction uses the largest available same-phase
+aperture of that component in an open neighbour, unless a wall bounds
+the cell in that direction. Without a donor the missing row stays zero.
+
+\emph{Residual norm.}
+The regular block and, with \code{fitted_residual=:geometric}, also
+the fitted block use the length-weighted term
+of~\cref{eq:projection:mimetic-local}. Let $\mathsf H w$ be the vector of
+outward integrated edge fluxes, appending minus their sum on the closing
+edge as in~\cref{eq:projection:mimetic-slave}, and put
+$\mathsf F=\mathsf H\mathsf N$. With lengths in physical units,
+\begin{equation}\label{eq:projection:flux-residual}
+  \mathsf S=\tfrac12\mathsf H^\transpose
+      (I-\mathsf F\mathsf F^+)\mathsf H,\qquad
+  m=\mathsf Q_c^\transpose\mathsf G\mathsf Q_c+\mathsf S .
+\end{equation}
+With the default \code{fitted_residual=:normal} the fitted block instead
+uses $\mathsf S=h^2(I-\mathsf P)/2$, hence $m=h^2(I+\mathsf P)/2$.
+Only the residual changes: the two choices give the same reconstruction,
+active slots and pressure constraint on a given interface.
+The closing row in the geometric choice is omitted for
+$\abs{\eta_c}\le10^{-9}h$; the edge projector uses a relative eigenvalue
+cutoff $10^{-12}$ on $\mathsf F^\transpose\mathsf F$, distinct from the
+normal fit's $10^{-10}$ threshold on $\mathsf N^\transpose\mathsf N$.
+For the latter matrix the code inverts nonzero diagonal entries directly.
+For a non-diagonal matrix with smallest eigenvalue at or below the
+threshold, $+$ in~\cref{eq:projection:flux-fit} denotes the truncated
+inverse retaining only the leading singular direction.
+
+Let $\mathsf Q_c^\phase u$ denote the reconstruction after signing and
+including any donors. Adding the correction with tensor
+$V_c^\phase I-\mathsf G$ to $m$ replaces only the translation weight:
+\begin{equation}\label{eq:projection:flux-metric}
+ \begin{aligned}
+  u^\transpose\mathsf M u
+   &=\sum_{c,\phase}\dens^\phase
+    \bigl(V_c^\phase\norm{\mathsf Q_c^\phase u}^2
+       +w^\transpose\mathsf S w\bigr)+E_{\mathrm{tie}}+E_{\mathrm{fold}},\\
+  \mathsf M_r&=\mathsf L^\transpose\mathsf M\mathsf L .
+ \end{aligned}
+\end{equation}
+Here $w,\mathsf S$ belong to the summand. On a full unsplit square of
+one phase with matching traces, opposite Cartesian values enter their
+component with coefficients $+1/2,+1/2$; each free side contributes
+$\dens^\phase h^2/2$ to the diagonal. For aperture $0<b<1/2$ a tie adds
+$\dens^\phase\meas{f}^2(1-2b)(u_f^\phase-u_g^\phase)^2$ if another wet
+parallel face $g$ is available in the face ring, preferring a larger
+aperture. At a fold take the maximum of zero and the negatives of the
+cosines between neighbouring liquid aperture normals on mixed squares
+with fully open interior sides, extended by a maximum over one such ring.
+Across an open face of two full squares take the larger adjacent
+weight $\omega_f$. For a phase present on both sides and on the face,
+$E_{\mathrm{fold}}$ adds
+\[
+  \dens^\phase\meas{f}^2\omega_f
+  \bigl(1-\min(V_i^\phase/h_i^2,V_j^\phase/h_j^2)\bigr)
+  \norm{(\mathsf Q_i^\phase-\mathsf Q_j^\phase)u}^2 ,
+\]
+retaining only components whose jump vanishes on translations to
+$10^{-10}$.
+
+Without numerical rank truncation, both residuals are nonnegative and
+vanish precisely on normal traces of translations. For the fitted normal
+residual this follows from $\mathsf P=\mathsf N\mathsf N^+$. For the
+geometric residual $\mathsf H w=\mathsf F U$ implies
+$w=\mathsf N U$ on dividing the side rows by their positive lengths.
+The converse follows from $\mathsf F=\mathsf H\mathsf N$. With walls,
+intersect this kernel with the zero prescribed entries. A positive volume
+controls the translations resolved by the reconstruction. A missing
+direction, a truncated mode or a slot in a zero-volume phase can require
+coverage by neighbouring blocks or ties. There is no uniform lower bound
+from this argument. For example, with two opposite wet sides of lengths
+$a,b$, one transverse wet side and the slaved closure, eliminating the
+transverse translation and fitting the other gives, for the geometric residual,
+\[
+  w^\transpose\mathsf S w
+  =\frac{2a^2b^2}{3a^2+3b^2-2ab}(u_1-u_2)^2
+\]
+for the two Cartesian traces. In a normal fit the default residual instead
+has coefficient $h^2/4$, even if both lengths tend to zero. A change to
+that fit can therefore introduce a finite impulse in the moving-mass
+equation~\cref{eq:momentum:wet-balance} without a change of active slots.
+Neither formula prescribes $V_c^\phase$. Weighting by wet lengths removes
+this mechanism, not every abrupt change of the reconstruction. It can
+increase peak gas speeds in impact tests and remains an explicit option.
+Before identification the physical wet diagonal and positive definiteness
+of the coupled block are checked; without shared normals this check can
+be left to the solver. The solver checks positive reduced diagonals and
+positive pivots of the coupled band.
+
+\emph{Volume carrier.}
+Start $\mathsf C v$ at $\mathsf L v$. In cell $c$ the discrepancy for
+an affine pressure test is
+\[
+ J_c=\sum_\phase\bigl(V_c^\phase\mathsf Q_c^\phase u
+                       -\mathsf R^{\phase\transpose}_c w\bigr).
+\]
+On a disputed contact strip of width $a_f$ in each phase, use the common
+speed $(\dens^\liq u_f^\liq+\dens^\gas u_f^\gas)/(\dens^\liq+\dens^\gas)$
+there, both in the aperture average and in the side moments of $J_c$,
+not in the volume term. The strips abut the aperture division; their
+width is the unsupported half of the PLIC disagreement after allowing
+opposite half-cell inventories $2V_c^\phase/h_c$, capped by both wet
+lengths and the local penetration of opposite tangent disks of radii
+$h_c/2$. It is zero on shared, single-phase or obstructed faces.
+
+For each incident free face set $q_f^\phase=\ell_f^\phase-a_f$ and
+$\rho_\Sigma=\dens^\liq+\dens^\gas$. With $X$ the matrix of wrapped
+displacements from $x_c^*$ to neighbouring pressure points (one row
+per face), form the outward rate correction
+\begin{equation}\label{eq:projection:flux-carrier}
+  W_{ff}^2=\sum_\phase q_f^\phase/\dens^\phase+4a_f/\rho_\Sigma,
+  \qquad r=W\bigl((WX)^+\bigr)^\transpose J_c ,
+\end{equation}
+where $W$ is diagonal and positive. Thus $X^\transpose r$ reproduces
+$J_c$ on the span of the displacements at minimum $\norm{W^{-1}r}$.
+Add each cell's contribution with its outward sign to the same face
+carrier. A shared or single normal receives $r_f/\sum_\phase\ell_f^\phase$
+before signing. Otherwise split $r_f$ in proportion to
+\[
+  \frac{(q_f^\phase)^2}{\dens^\phase(q_f^\phase+d_f)}
+      +\frac{2a_f}{\rho_\Sigma},\qquad
+  d_f=\frac{\sum_{c=i,j}h_c\sum_{g\in\faceset{c}}a_g}{h_i+h_j},
+\]
+then divide each share by its wet length (zero free width gives zero
+free contribution). Each rate enters the two cells with opposite signs:
+the correction preserves the constant pressure test. The separate
+phase circulations of~\cref{sec:momentum:flux-mm} have zero net outflow
+cell by cell.
+
+\emph{Fixed-geometry projection.}
+For a physical predictor $u^*$, minimise
+$\tfrac12\norm{\mathsf L v-u^*}_{\mathsf M}^2$ subject to $\mathsf Bv=0$:
+\begin{equation}\label{eq:projection:flux-solve}
+  \mathsf M_r v=\mathsf L^\transpose\mathsf M u^*
+                 +\dt\,\mathsf B^\transpose\pres,\qquad
+  u^+=\mathsf L v .
+\end{equation}
+The plus sign follows from outward incidence. One largest open cell per
+physical connected component anchors the pressure impulse at zero.
+The controlled defect is $\dt\max_c\abs{(\mathsf Bv)_c}/\meas{\opencell{c}}$
+over open cells; $\mathsf D_{\mathrm{ap}}u^+$ is a separate diagnostic and
+need not vanish. Testing~\cref{eq:projection:flux-solve} with $v$ gives
+$(u^+)^\transpose\mathsf M(u^+-u^*)=\dt\,\pres^\transpose\mathsf Bv=0$, hence
+\[
+  \norm{u^*}_{\mathsf M}^2
+   =\norm{u^+}_{\mathsf M}^2+\norm{u^+-u^*}_{\mathsf M}^2 .
+\]
+This is an exact-solve identity at one geometry, not an energy estimate
+for transport between geometries.
+
+\paragraph{Paired kinetic inertia.}
+The opt-in flag \code{paired_inertia=true} on
+\apitype{FluxMimeticProjection} adds the zero-mean moment of the paired
+phase traces across a complementary split face between regular open
+squares.  If $\delta\mathsf Q$ is the sparse correction to the cell
+reconstruction and $\mathsf W$ the diagonal phase mass matrix, the
+diagnostic Gram metric and the kinetic metric are both shifted by
+$\delta\mathsf Q^{\transpose}\mathsf W\mathsf Q+
+\mathsf Q^{\transpose}\mathsf W\delta\mathsf Q+2\,\delta\mathsf Q^{\transpose}\mathsf W\delta\mathsf Q$,
+with the same carrier, divergence $\mathsf D$ and lift $\mathsf L$.
+Opposite phase sums cancel in the pressure pairing, a translation of either
+phase is in the kernel of the metric change (GCL), and the shifted metric
+remains positive definite.  Faces without a full regular square pair keep
+the unmodified inertia; the default \code{paired_inertia=false} leaves the
+assembled operators bitwise unchanged.
+
+\begin{implnote}
+Paired inertia:
+\srcsym{src/two_phase/two_velocity/paired_inertia.jl}{correction},
+\srcsym{src/two_phase/two_velocity/paired_inertia.jl}{reframe}.
+\testsym{test/two_phase/two_velocity/general_viscous.jl}{General shear momentum and paired inertia}.
+
+Geometry and inertia:
+\srcsym{src/two_phase/projection/wet_geometry.jl}{assemble},
+\srcsym{src/two_phase/projection/wet_transport.jl}{volume}.
+Carrier and solve:
+\srcsym{src/two_phase/projection/wet_projection.jl}{carrier_map},
+\srcsym{src/two_phase/two_velocity/aperture_solvers.jl}{_wet_project!}.
+Test: \testsym{test/two_phase/two_velocity/aperture.jl}{Flux MM fitted-cell inertia}.
+\end{implnote}
 
 \section{Fully discrete projection stage}\label{sec:projection:time}
 The projection is an algebraic problem for the given predictor and $\dt$;
