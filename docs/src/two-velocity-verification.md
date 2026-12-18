@@ -65,6 +65,7 @@ Neither method is a default or part of the stored regression baseline.
 ```sh
 julia --project=benchmark -t 1 benchmark/two_velocity/run.jl --methods=flux_mimetic,geometric_mimetic --tier=1
 julia --project=benchmark -t 1 benchmark/two_velocity/run.jl --methods=flux_mimetic,geometric_mimetic --tier=2,3
+julia --project=benchmark -t 1 benchmark/two_velocity/run.jl --methods=flux_mimetic,flux_mimetic_weighted --tier=1,2,3
 ```
 
 Both use the actual centred WY sweeps for mass, and transport momentum in
@@ -130,7 +131,16 @@ Geometric MM keeps the intrinsic carrier and fits two interface facets;
 moments instead.
 On incompatible traces Flux MM fits a Cartesian velocity to the available
 wet normals (`fitted_normal_cells`) and pairs the resulting moments with
-the actual wet side geometry.
+the actual wet side geometry. `flux_mimetic_weighted` is the same solver with
+`FluxMimeticProjection(fitted_residual=:geometric)`. It measures the
+unresolved velocities of fitted cells in wet fluxes rather than the
+Euclidean normal fit. The choice is independent of viscosity. The default
+`flux_mimetic` keeps `:normal`: in a three-tier comparison the weighted
+choice lowered the median gas peak but increased a finer impact's peak on
+openings larger than 5% and worsened one finite-amplitude KH error.
+See the [wet metric and carrier constraint](assets/techref/TwoPhaseAMR-techref.pdf#nameddest=sec:projection:flux-mm)
+for the distinction between the velocity reconstruction and the part of
+the inertia not determined by that reconstruction.
 
 All velocity models use the same `InterfaceField` curvature by default:
 ordinary height differences with a generalised height-function fallback.

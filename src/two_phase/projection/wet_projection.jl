@@ -369,6 +369,7 @@ M, D and carrier operate on the independent unknowns (columns of lift).
 """
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
+        projection::TP.FluxMimeticProjection = TP.FluxMimeticProjection(),
         topology = nothing, factor_in_solver = false, scratch = nothing,
         previous = nothing, work = WG.AssemblyScratch()
     )
@@ -376,7 +377,7 @@ function assemble(
         previous = nothing
     end
     s = WG.assemble(
-        field; density, margin, topology, scratch, work,
+        field; density, margin, projection, topology, scratch, work,
         previous = isnothing(previous) ? nothing : previous.s
     )
     shared = shared_normals(s)

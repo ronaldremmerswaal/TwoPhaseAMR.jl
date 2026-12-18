@@ -109,6 +109,33 @@ Use square Float64 cells and stationary impermeable walls. Flux MM supports
 2:1 refinement and fixed embedded solids. `GeometricMimeticProjection()`
 is a comparison method for fixed uniform grids without solids.
 
+`FluxMimeticProjection(fitted_residual=:geometric)` retains the same
+wet-length weighting when a cell switches to a normal fit. This option
+applies on the usual Flux MM meshes, including AMR and embedded solids.
+It can remove spurious impulses at nearly dry faces, but it can also
+increase gas-speed peaks at impact. The default is `:normal`.
+
+Independently, for a single layer in a fixed, uniform channel, select
+[`LayerShear`](@ref) **instead of** the mixture shear and drag:
+
+```julia
+model = TwoVelocityModel(
+    pressure_projection=FluxMimeticProjection(fitted_residual=:geometric),
+    interphase_drag=LayerShear(),
+)
+flow = FlowSimulation(mesh, physics; velocity_model=model, boundary=FreeSlip())
+```
+
+The layer must be periodic along one coordinate, have pure fluid at each
+wall, and cross each column only once, with at most two adjacent mixed
+cells. The [shear stress](assets/techref/TwoPhaseAMR-techref.pdf#nameddest=sec:viscosity:layer-shear)
+couples wet phase means through their distances from a common interface.
+`LayerShear(momentum_correction=true)` also corrects the
+[along-layer momentum flux](assets/techref/TwoPhaseAMR-techref.pdf#nameddest=sec:momentum:flux-mm).
+This can improve thin-layer growth but can give a large phase error on
+thicker layers. It does not change the geometric volume flux. Neither
+layer option is intended for overturning waves, wall contact, solids or AMR.
+
 The default `InterfaceField` curvature is the same in all models. Use
 `curvature_method=:integrated_arc` to test an alternative estimate without
 changing the velocity model. See [Two-velocity verification](two-velocity-verification.md)
@@ -143,7 +170,7 @@ the technical reference, section
 | surface-tension force | `CGFM()`, `CSF()` | CGFM | either two-phase velocity model |
 | curvature estimate | `:lhf`, `:integrated_arc` | `:lhf` | either two-phase velocity model |
 | pressure projection | `CMDGFMProjection()`, `MimeticProjection()`, `FluxMimeticProjection()`, `GeometricMimeticProjection()` | CMDGFM | two velocity only |
-| interphase drag | `InterphaseDrag()`, `InterphaseDrag(component=:full)`, `nothing` | `InterphaseDrag()` | two velocity only |
+| viscous coupling | `InterphaseDrag()`, `InterphaseDrag(component=:full)`, `nothing`, `LayerShear()` | `InterphaseDrag()` | two velocities; `LayerShear` only with Flux MM |
 
 Surface tension is configured by [`SurfaceTension`](@ref), while the
 projection is a field of [`TwoVelocityModel`](@ref). This ownership makes

@@ -278,10 +278,10 @@ function donor(s, c, offset, d)
     return best
 end
 
-# G = N'R includes all prescribed normals. For defective or singular
-# moments use R = N and the orthogonal normal projection P = N G⁺ N'.
-# The resulting block is P + (I-P)/2, also for oblique solid edges.
-function gram!(B, block, R, sides, m, segments, consistent)
+# G = N'R includes prescribed normals. If the moment fit fails, reconstruct
+# with R = N. The optional closed-edge data change only the residual norm,
+# not the least-squares reconstruction or the pressure moments.
+function gram!(B, block, R, sides, m, segments, consistent, closure = nothing)
     for fit in (false, true)
         !fit && !consistent && continue
         fill!(B, 0)
@@ -310,10 +310,18 @@ function gram!(B, block, R, sides, m, segments, consistent)
             xx, xy, yy = co^2 / λ2, co * si / λ2, si^2 / λ2
         end
         if fit
+            if !isnothing(closure)
+                # With zero inverse weights only the closed-edge stabilizer
+                # remains. volume() later replaces the fit's Gram weight by V.
+                (; lengths, phase, ex, ey) = closure
+                TP._mimetic_fill_gram_block!(
+                    block, m, sides, lengths, R, segments, 0.0, 0.0, 1.0, 0.0, false, phase, ex, ey
+                )
+            end
             for i in 1:m, j in i:m
                 x, y = R[i, 1], R[i, 2]
                 P = (xx * x + xy * y) * R[j, 1] + (xy * x + yy * y) * R[j, 2]
-                block[i, j] = block[j, i] = ((i == j) + P) / 2
+                block[i, j] = block[j, i] = isnothing(closure) ? ((i == j) + P) / 2 : block[i, j] + P
             end
         end
         return xx, xy, yy, fit
@@ -323,9 +331,12 @@ end
 
 """Wet metric in fixed liquid/gas face order. Grid-line normals remain split
 until identification by the caller. G and V are physical areas; Q maps face
-values to cell/phase/component order, with component varying fastest."""
+values to cell/phase/component order, with component varying fastest.
+Set `projection` to the same `FluxMimeticProjection` as the simulation to
+use its fitted-cell residual."""
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
+        projection::TP.FluxMimeticProjection = TP.FluxMimeticProjection(),
         topology = nothing, scratch = nothing, previous = nothing, work = nothing
     )
     s = face_geometry(field, density; adaptive = true, topology, scratch, previous, work)
@@ -410,7 +421,9 @@ function assemble(
             offset = (p - 1) * n
             row = 4(c - 1) + 2(p - 1)
             B = view(G, :, :, p, c)
-            xx, xy, yy, fit = gram!(B, block, R, sides, m, segments, ok)
+            closure = projection.fitted_residual === :geometric ?
+                (; lengths, phase = p, ex = point[3], ey = point[4]) : nothing
+            xx, xy, yy, fit = gram!(B, block, R, sides, m, segments, ok, closure)
             fitted_cell |= fit && m > 0
             B .*= h²
             for i in 1:m

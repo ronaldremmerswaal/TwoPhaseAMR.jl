@@ -68,7 +68,7 @@ diagnostics, or observer events.
 | curvature estimate | `InterfaceField` | `:lhf`, `:integrated_arc` | `:lhf` |
 | two-velocity projection | `TwoVelocityModel` | `CMDGFMProjection()`, `MimeticProjection()`, `FluxMimeticProjection()`, `GeometricMimeticProjection()` | CMDGFM |
 | CMDGFM jump inference | `CMDGFMProjection` | `LinearJumpInference()`, `ConstantJumpInference()` | `LinearJumpInference()` |
-| interphase drag | `TwoVelocityModel` | `InterphaseDrag()`, `nothing` | `InterphaseDrag()` |
+| viscous coupling | `TwoVelocityModel` (`interphase_drag`) | `InterphaseDrag()`, `nothing`, [`LayerShear`](@ref) (Flux MM channel only) | `InterphaseDrag()` |
 
 The two-velocity projection is meaningful only for `TwoVelocityModel`.
 Surface-tension force selection applies to either velocity model. A liquid/gas

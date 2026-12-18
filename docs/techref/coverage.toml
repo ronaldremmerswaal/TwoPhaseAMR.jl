@@ -2586,6 +2586,39 @@ tests = [
 ]
 check = "solv_cmdgfm_cases"
 
+[[claims]]
+label = "sec:projection:flux-mm"
+sources = [
+  { file = "src/two_phase/projection/wet_geometry.jl", symbol = "gram!" },
+  { file = "src/two_phase/projection/wet_transport.jl", symbol = "volume" },
+  { file = "src/two_phase/projection/wet_projection.jl", symbol = "assemble" }
+]
+tests = [
+  { file = "test/two_phase/two_velocity/aperture.jl", testset = "Flux MM fitted-cell inertia" },
+  { file = "test/two_phase/two_velocity/aperture.jl", testset = "Flux MM on changing wet support" }
+]
+[[claims]]
+label = "sec:momentum:flux-mm"
+sources = [
+  { file = "src/two_phase/projection/wet_transport.jl", symbol = "transport_maps" },
+  { file = "src/two_phase/two_velocity/aperture_stepping.jl", symbol = "_aperture_transport" },
+  { file = "src/two_phase/two_velocity/layer_momentum.jl", symbol = "_layer_momentum" }
+]
+tests = [
+  { file = "test/two_phase/two_velocity/layer_shear.jl", testset = "Bounded layer momentum" },
+  { file = "test/two_phase/two_velocity/aperture.jl", testset = "Aperture Reynolds transport" }
+]
+[[claims]]
+label = "sec:viscosity:layer-shear"
+sources = [
+  { file = "src/two_phase/two_velocity/layer_shear.jl", symbol = "_layer_paths" },
+  { file = "src/two_phase/two_velocity/layer_stress.jl", symbol = "_layer_stiffness" },
+  { file = "src/two_phase/two_velocity/aperture_sources.jl", symbol = "_aperture_viscous_step!" }
+]
+tests = [
+  { file = "test/two_phase/two_velocity/layer_shear.jl", testset = "Layer shear work and traction" }
+]
+
 # Source classification. class:
 #   equation      states a discretisation, operator or model (chapters required)
 #   algebraic     linear-algebra/solver machinery documented as algebra
@@ -2669,6 +2702,9 @@ check = "solv_cmdgfm_cases"
 "src/two_phase/two_velocity/aperture_transfer.jl" = { class = "equation", chapters = ["ch:amr-criteria-transfer"] }
 "src/two_phase/two_velocity/aperture_workspace.jl" = { class = "orchestration", chapters = ["ch:overview", "ch:projection", "ch:verification"] }
 "src/two_phase/two_velocity/interphase_drag.jl" = { class = "equation", chapters = ["ch:viscosity"] }
+"src/two_phase/two_velocity/layer_shear.jl" = { class = "equation", chapters = ["ch:viscosity", "ch:momentum-transport"] }
+"src/two_phase/two_velocity/layer_stress.jl" = { class = "equation", chapters = ["ch:viscosity"] }
+"src/two_phase/two_velocity/layer_momentum.jl" = { class = "equation", chapters = ["ch:momentum-transport"] }
 "src/two_phase/two_velocity/model.jl" = { class = "equation", chapters = ["ch:overview"] }
 "src/two_phase/two_velocity/flow_workspace.jl" = { class = "orchestration", chapters = ["ch:overview", "ch:projection", "ch:amr-criteria-transfer"] }
 "src/two_phase/two_velocity/interface_transport.jl" = { class = "equation", chapters = ["ch:vof-transport", "ch:stability-accuracy"] }

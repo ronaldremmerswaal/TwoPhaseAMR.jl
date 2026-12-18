@@ -12,11 +12,13 @@ coupled variable stress $\divergence(2\visc\strainrate)$, assembled as
 $\strainmat^{\transpose}\stressw\strainmat$ from normal-stress rows in the
 cells, shear rows at the cell corners and wall rows, with a mixture of the
 phase viscosities that is harmonic (series) by default and geometric as an
-option; the two-velocity model diffuses the mass-weighted mixture velocity with
+option; by default the two-velocity model diffuses the mass-weighted mixture velocity with
 the same operator and gives both phases the same increment (with the mimetic
 projection: the same stress in its metric), so the rule applies
 to both velocity models, and then relaxes the phase-velocity jump of the
-mixed faces by an implicit Navier-slip interphase drag. This chapter
+mixed faces by an implicit Navier-slip interphase drag. For a single layer
+the flux mimetic projection also admits the Cartesian shear coupling of
+\cref{sec:viscosity:layer-shear}. This chapter
 states the continuous model, the semi-discrete operators with their walls,
 the fully discrete midpoint solves with their stopping criteria, and the
 exact identities that hold for them: dissipation of the mass-weighted
@@ -1416,4 +1418,165 @@ the transported state),
 \testsym{test/two_phase/two_velocity/interphase_drag.jl}{Two-velocity viscous step without drag is bitwise the mixture step},
 \testsym{test/two_phase/two_velocity/interphase_drag.jl}{Interphase drag in the mimetic viscous step},
 \testsym{test/navier_stokes/navier_stokes.jl}{single-phase material scaling}.
+\end{implnote}
+
+\section{Cartesian layer shear with the flux mimetic projection}\label{sec:viscosity:layer-shear}
+For \code{FluxMimeticProjection()} (\cref{sec:projection:flux-mm}) the
+default \code{InterphaseDrag()} couples two phases through the mixture
+stress and a paired traction. Write $z$ for the active velocities,
+$Lz$ for their physical face slots and $A_f^p$ for the wet fraction
+of face $f$ in phase $p$. The aperture-mass mean is
+\[
+  (Rz)_f=\frac{\sum_p\dens^p A_f^p(Lz)_f^p}
+                    {\sum_p\dens^p A_f^p}.
+\]
+A sole velocity or an identified normal enters once. With
+$K=\strainmat^{\transpose}\stressw\strainmat$ and
+$B_fz=(Lz)_f^{\gas}-(Lz)_f^{\liq}$, the default stiffness is
+\[
+  H=R^{\transpose}KR+
+  \sum_{f\ \mathrm{paired}}
+  \frac{\dragcond_f}{1+h_f\abs{B_fz^-}/\nu_{\interface}}\,
+  B_f^{\transpose}B_f .
+\]
+Here $\dragcond_f$ uses the liquid aperture in place of the staggered
+fraction. Only the Reynolds number is frozen at the incoming viscous
+state $z^-$; the equal and opposite forces use the midpoint jump.
+
+Choosing \apitype{LayerShear} for \code{interphase_drag} with Flux MM
+is independent of the fitted-cell residual. It replaces \emph{both}
+the mixture shear and the drag by a
+single shear stress on wet intervals. It requires a fixed uniform grid
+of squares of width $h$, periodic along the layer (call this direction
+$x$), with free-slip walls across it ($y$) and no solids. Either axis
+can be periodic and either phase can lie below. This is a Cartesian
+approximation for one layer, not a rotated interfacial traction law,
+a full normal-stress jump condition or the solid-wall construction of
+\cref{sec:viscosity:lsstag}. The two normal rows per cell are unchanged:
+with $u,v$ the $x,y$ components of $Rz$, their contribution is
+\[
+  z^{\transpose}H_Nz=\sum_c 2\visc_c h^2
+  \left[\left(\frac{u_R-u_L}{h}\right)^2+
+        \left(\frac{v_T-v_B}{h}\right)^2\right].
+\]
+The subscripts denote the four sides of $c$; $v=0$ at the walls and
+$\visc_c$ is still given by \cref{eq:viscosity:viscosity}.
+
+\emph{Two incident half strips.}
+On each vertical grid line take the adjacent half cell of width $h/2$
+on each side separately. In row $j$ the fraction $\alpha_j$ of the
+lower phase is its volume in the incident cell divided by $h^2$, not
+the averaged face aperture. These fractions must decrease weakly from
+a pure bottom row to a pure top row, with at most two adjacent mixed
+rows. For zero or one mixed row use the corresponding single vertical
+path: in each row put the lower phase first, of length $h\alpha_j$,
+then the upper, omitting zero lengths.
+
+Stacking two mixed rows this way would insert a spurious return to
+the lower phase. Instead, for successive mixed fractions $A\ge B$ put
+$d=1-A+B$. Use two paths, each with a single transition, with the
+following fractions in just those rows and weights $\omega$:
+\[
+  (1-d,0),\quad \omega_-=(1-A)/d;
+  \qquad (1,d),\quad \omega_+=B/d .
+\]
+Indeed $0<d\le1$, the weights sum to one and the weighted fractions
+are $(A,B)$. Average the \emph{work} of the paths; common links
+outside the crossing count once per half strip. Neither the phase
+volumes nor the geometric fluxes are changed.
+
+\emph{Tangential traces.}
+Let $U_c^p=(\mathsf Q_c Lz)^p_x$ be the wet reconstruction of the
+phase velocity in the cell, not a pressure flux or an edge projector.
+For the two half strips belonging to this cell set
+\[
+  J_R^p=U_c^p+\tfrac12 D_c^p,\qquad
+  J_L^p=U_c^p-\tfrac12 D_c^p,\qquad
+  D_c^p=
+  \begin{cases}
+    (Lz)_R^p-(Lz)_L^p,&\text{both slots wet},\\
+    0,&\text{otherwise}.
+  \end{cases}
+\]
+Thus equal half loads return through the cell reconstruction since
+$(J_R^p+J_L^p)/2=U_c^p$. On an ordinary square these are the two
+face values. For an incomplete pair both traces use the entire
+reconstruction, including any wet same-phase donor, even when the
+addressed face is dry. It must reproduce a unit tangential translation.
+
+\emph{Shear transmitted by a link.}
+Take successive intervals of lengths $ha,hb$ in phases $p,q$
+(possibly equal), in order of increasing $y$. Denote their traces by
+$J_-,J_+$. At each horizontal grid line $k$ write
+$\delta v_k=v_{\mathrm{right},k}-v_{\mathrm{left},k}$ across the
+vertical grid line. Use $\delta v_*=\delta v_k$ for a link across
+line $k$; for a contact inside a row bounded by lines $k,k+1$ use
+$\delta v_*=(1-a)\delta v_k+a\delta v_{k+1}$. The integrated
+shear difference and resistance are
+\[
+  e=J_+-J_-+\tfrac{a+b}{2}\delta v_*,
+  \qquad r=a/\visc^p+b/\visc^q .
+\]
+The plus sign adds $\partial_x v$ to $\partial_y u$ over the centroid
+distance $h(a+b)/2$. For a common contact velocity $w$, the two
+centroid-to-contact distances are $ha/2,hb/2$. Multiplying the
+squared shear rates by viscosity, distance and strip width $h/2$
+gives, per unit path weight,
+\[
+  \min_w\left\{
+  \frac{\visc^p}{a}(w-J_-+\tfrac a2\delta v_*)^2+
+  \frac{\visc^q}{b}(J_+-w+\tfrac b2\delta v_*)^2
+  \right\}=\frac{e^2}{r}.
+\]
+The two differences sum to $e$ and at the minimum divide in proportion
+to the resistances. Thus each incident half contributes $\omega e^2/r$,
+with no further factor of two. There is no shear link to a wall.
+
+\emph{Partial condensation.}
+A path can have one interval of length $ha<h/2$. For its two incident
+links replace their combined work by
+\[
+  \omega\left[
+  \theta\left(\frac{e_1^2}{r_1}+\frac{e_2^2}{r_2}\right)
+  +(1-\theta)\frac{(e_1+e_2)^2}{r_1+r_2}\right],
+  \qquad \theta=2a .
+\]
+The last square is the series minimum over the intermediate trace:
+that trace cancels, but \emph{both} transverse differences remain.
+The linear weight restores both links at half width and leaves only
+the bridge as the interval disappears. No contact velocity is evolved.
+Reversing the path with the transverse component reversed changes the
+sign of $e$ and exchanges the two link ends; relabelling phases with
+their properties leaves the work unchanged.
+
+For a flat Couette profile sampled at interval centroids, continuous
+at the contact with $\visc^p\partial_y u=\tau$ and $v=0$, each link
+has $e/r=h\tau/2$. The bridge has the same ratio, so condensation
+preserves the transmitted force and the two halves give $h\tau$.
+This is an interior traction check; nonzero steady shear would need
+end loads, not homogeneous free slip.
+
+\emph{Work.}
+Adding these squares to $z^{\transpose}H_Nz$ defines the new
+$z^{\transpose}Hz$. Returning each row through its transpose gives
+$H=H^{\transpose}\ge0$. With the physical wet metric $M$,
+$G=L^{\transpose}ML$ and $\bar z=(z^++z^-)/2$, the exact viscous
+solve at fixed geometry is $G(z^+-z^-)=-\dt H\bar z$. Testing with
+$\bar z$ gives
+\[
+  \tfrac12\big[(z^+)^{\transpose}Gz^+-(z^-)^{\transpose}Gz^-\big]
+  =-\dt\,\bar z^{\transpose}H\bar z .
+\]
+Every row kills a common translation along the channel, so testing
+with that translation gives conservation of tangential momentum in
+the same metric. These statements concern the viscous substep only.
+The optional bounded momentum correction
+(\code{momentum_correction=true}, off by default) is separate
+(\cref{sec:momentum:flux-mm}); neither option changes the pressure
+source and both are inactive when both viscosities vanish.
+
+\begin{implnote}
+\srcsym{src/two_phase/two_velocity/layer_shear.jl}{_layer_paths} and
+\srcsym{src/two_phase/two_velocity/layer_stress.jl}{_layer_stiffness};
+\testsym{test/two_phase/two_velocity/layer_shear.jl}{Layer shear work and traction}.
 \end{implnote}

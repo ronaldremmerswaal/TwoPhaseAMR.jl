@@ -176,7 +176,7 @@ struct MimeticProjection <: AbstractTwoVelocityProjection end
 abstract type AbstractApertureProjection <: AbstractTwoVelocityProjection end
 
 """
-    FluxMimeticProjection()
+    FluxMimeticProjection(; fitted_residual=:normal)
 
 Experimental two-velocity model with positive-aperture normal values, a
 non-diagonal VOF-volume inertia and an affine-exact pressure gradient. The
@@ -184,8 +184,24 @@ paired volume flux, not the intrinsic velocity, supplies the geometric CFL
 and WY sweeps. Uses a centred Reynolds transport of the two phase momenta.
 For Float64 square cells, including 2:1 refinement and stationary embedded
 solids. Domain walls must be stationary and impermeable.
+
+On cells requiring a least-squares normal fit, `:normal` measures the
+unresolved part of the face velocities in the normal fit's Euclidean
+norm. With `:geometric`, keep the wet-length-weighted residual used on
+regular cuts, including the closing flux. This avoids an order-one change
+of inertia when two tiny openings enter the fit. It can change peak gas
+speeds at impact, so it remains opt-in. The choice affects the shared
+kinetic metric, not the reconstruction or the geometric volume sweeps.
 """
-struct FluxMimeticProjection <: AbstractApertureProjection end
+struct FluxMimeticProjection <: AbstractApertureProjection
+    fitted_residual::Symbol
+
+    function FluxMimeticProjection(; fitted_residual = :normal)
+        fitted_residual in (:normal, :geometric) ||
+            throw(ArgumentError("fitted_residual must be :normal or :geometric"))
+        return new(fitted_residual)
+    end
+end
 
 """
     GeometricMimeticProjection()

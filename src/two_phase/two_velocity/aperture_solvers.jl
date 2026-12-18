@@ -38,7 +38,7 @@ end
 # Fuse the products of WetTransport.transport with midpoint elimination and
 # restriction. Flux has no auxiliary T modes. The two skew terms are applied
 # as column updates in the same fixed liquid/gas order as the inertia.
-function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs)
+function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs, correction = nothing)
     p, q = old.metric, new.metric
     K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w)
     w.mid_t = _cmdgfm_transpose!(w.mid_t, mid, w.cursors)
@@ -68,6 +68,9 @@ function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs)
             r, x = rowvals(change)[k], nonzeros(change)[k]
             _wet_add_column!(w, j, w.mid_t, r, (p.mass[r] + q.mass[r]) * x / 4)
         end
+        # The correction acts on the same implicit trace as the geometric
+        # transport, including a terminal value for disappearing slots.
+        isnothing(correction) || _wet_add_column!(w, j, correction, j, 1.0)
         if centred
             # M[:,j] == N[:,j], so their difference vanishes exactly.
             for row in w.touched
@@ -119,6 +122,7 @@ mutable struct _WetSolvers{M}
     residual::Vector{Float64}
     correction::Vector{Float64}
     stress::_WetStress
+    layer::Union{Nothing, _LayerGrid}
     block_diagonal::Vector{Float64}
     block_rhs::Vector{Float64}
     block_solution::Vector{Float64}
@@ -128,7 +132,7 @@ function _WetSolvers(solver)
     pressure = MimeticProjectionWorkspace(MimeticProjectionSolver(solver.interface; density = solver.density))
     return _WetSolvers(
         pressure, _WetColumns(), nothing, nothing, Int[], Int[], Float64[], Float64[],
-        Float64[], Float64[], Float64[], _WetStress(), Float64[], Float64[], Float64[]
+        Float64[], Float64[], Float64[], _WetStress(), nothing, Float64[], Float64[], Float64[]
     )
 end
 

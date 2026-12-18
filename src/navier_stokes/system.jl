@@ -66,7 +66,8 @@ instead of step 1's staggered interpolants. `FluxMimeticProjection` accepts
 only `SymmetryPreserving()` and selects it by default. Omit `scheme` and
 `amr_interface_scheme` for `GeometricMimeticProjection`.
 `two_velocity_drag` is the viscous coupling of the two phase velocities
-across the interface, [`InterphaseDrag`](@ref) by default or `nothing`.
+across the interface: [`InterphaseDrag`](@ref) by default, `nothing` for
+none, or [`LayerShear`](@ref) for a single layer with Flux MM.
 """
 mutable struct NavierStokesSystem{T, M <: BlockTreeMesh, O <: NavierStokesOptions, A <: Adaptivity, D, B, G, TP}
     mesh::M
@@ -232,6 +233,10 @@ function NavierStokesSystem(
     end
     physics isa SinglePhase && options.advection.scheme isa SymmetryPreserving &&
         throw(ArgumentError("SymmetryPreserving() requires two-phase momentum transport"))
+    if two_velocity_drag isa LayerShear
+        physics isa TwoPhase && isnothing(geometry) && isempty(adaptivity.criteria) ||
+            throw(ArgumentError("LayerShear requires a fixed two-phase channel without solids"))
+    end
     if two_velocity_projection isa AbstractApertureProjection
         if two_velocity_projection isa GeometricMimeticProjection && !isempty(adaptivity.criteria)
             throw(ArgumentError("GeometricMimeticProjection requires a fixed mesh"))
@@ -241,6 +246,8 @@ function NavierStokesSystem(
                 _side_boundary(boundary, face.axis, face.side) : boundary
             side isa Union{FreeSlip, NoSlip{StationaryWall}} ||
                 throw(ArgumentError("aperture projections require stationary impermeable walls"))
+            two_velocity_drag isa LayerShear && !(side isa FreeSlip) &&
+                throw(ArgumentError("LayerShear requires free-slip channel walls"))
         end
     end
     model, configured_density, configured_dynamic_viscosity = if physics isa SinglePhase

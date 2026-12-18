@@ -102,7 +102,7 @@ function _aperture_operator!(s::ApertureSolver, w::ApertureWorkspace)
             # Reclaim only the endpoint before the current one. Transport
             # and work replay still read both ends of this time slab.
             op = WetProjection.assemble(
-                field; density = s.density, topology = pressure.topology,
+                field; density = s.density, projection = s.method, topology = pressure.topology,
                 factor_in_solver = true, scratch, previous = w.spare, work = w.assembly
             )
             _wet_pressure_setup!(s, pressure, op, scratch)

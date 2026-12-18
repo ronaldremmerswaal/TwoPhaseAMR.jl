@@ -1172,6 +1172,185 @@ checks the switch and \testsym{test/two_phase/symmetry_preserving.jl}{Split corn
 checks the mass residual and the extension.
 \end{implnote}
 
+\section{Momentum on moving wet faces (Flux MM)}\label{sec:momentum:flux-mm}
+Unlike~\cref{sec:momentum:sp}, Flux MM transfers momentum between
+\emph{cells} and tests the transfer with reconstructed velocities.
+Use the physical wet inertia $M$, lift $L$ and carrier $C$
+of~\cref{sec:projection:flux-mm}. Write $\mathsf Q_c$ for the map from
+physical face slots to both velocity components in each cell and phase,
+not an edge projector. Superscripts $0,1$ denote the endpoints of both
+volume sweeps together; bars and $\Delta$ denote their arithmetic mean
+and final minus initial value.
+
+\emph{Integrated mass flux.} Write the initial physical velocity as
+$u=L^0\tilde u$, with $\tilde u$ the independent values. Where slip
+circulation is used, the sweep carrier is $C^0\tilde u$ minus a volume
+rate divided by wet face length. Orient the endpoints $a,b$ along
+the positive coordinate normal rotated by $+\pi/2$: bottom to top on a
+vertical face and right to left on a horizontal face. The rates are
+\[
+ z_f^p=\gamma_p(\psi_b^p-\psi_a^p),\qquad
+ (\gamma_{\liq},\gamma_{\gas})=
+ \frac{(\dens^{\gas},-\dens^{\liq})}{\dens^{\liq}+\dens^{\gas}} .
+\]
+The vertex potentials come from the tangential liquid-minus-gas jump
+on independent wet traces, limited before differencing. The differences
+telescope around each cell separately for each phase, not in each sweep.
+Only after both sweeps add $\dt z_f^p$ back to the swept phase volume
+for momentum; this does not change the new geometric masses.
+
+For each phase let $F_{ij}$ be this restored volume times $\dens^p$,
+positive from cell $i$ to $j$. For each component set
+\[
+ K_{ij}=-K_{ji}=F_{ij}/2,\qquad
+ m_i=\dens^p V_i^p,\qquad s_i=\Delta m_i+\sum_j F_{ij},
+\]
+adding contributions for repeated connections. Thus $s$ measures the
+actual mass residual, including dilation and fraction snapping. Extend
+a row of $\mathsf Q_c$ present at only one endpoint to both endpoints
+before forming $Q=\overline{\mathsf Q_c}$ and $H=\Delta\mathsf Q_c$.
+This extends a map, not an absent velocity. A row dry at both times has
+$H_i=0$; for split through-flow use in $Q_i$ the mean of neighbouring
+rows wet at either endpoint, weighted by $|K_{ij}|$ (zero row if none).
+
+\emph{Physical impulses.} Solve on the union of the old and new
+positive-aperture phase slots, keeping both copies of a shared normal.
+Pad inactive endpoint metrics by zeros. With $u$ the prepared initial
+velocity and $v$ the unmerged result, the integrated balance is
+\begin{equation}\label{eq:momentum:wet-balance}
+ \begin{aligned}
+ J &= H^\top\operatorname{diag}(\bar m)Q,\\
+ \mathsf T &= Q^\top\bigl(K-\tfrac12\operatorname{diag}(s)\bigr)Q
+       -\tfrac12(\Delta M+J-J^\top)+K_\Gamma,\\
+ M^1v-M^0u+\mathsf T y &=0 .
+ \end{aligned}
+\end{equation}
+Here $K_\Gamma=0$ unless the skew correction below is selected. The change of
+test map enters with a minus sign: the product rule
+$\Delta(m_i\mathsf Q_{c,i})=\Delta m_i Q_i+\bar m_i H_i$
+gives $J$ with $H$ on the test side, and the transpose returns its
+skew counterpart. Use $y_j=(u_j+v_j)/2$ only if both inertia columns
+$j$ consist solely of the same nonzero diagonal entry. On the remaining
+set $D$ take $y_j=v_j$, including at death: even though $M^1_{:,j}=0$,
+the column of $\mathsf T$ acts on the unknown before it is discarded.
+
+For a translation $Z$ of one phase let $z=QZ$ be the corresponding cell
+translation. In a direction compatible with the walls, suppose the
+reconstructions, including any through-flow rows, reproduce it so that
+$HZ=0$, and the stabilisation annihilates it. Then
+$Kz=\tfrac12\operatorname{diag}(s-\Delta m)z$ and the product rule gives
+$\mathsf T Z=-\Delta M Z$. This is the geometric conservation law: a
+constant velocity solves the moving-mass equation. By transposition,
+\[
+ Z^\top(M^1v-M^0u)=z^\top\operatorname{diag}(s)Qy .
+\]
+Thus the phase impulse before identification is conserved when the mass
+residual vanishes. A common normal can subsequently exchange momentum
+between phases.
+
+Identify the new shared normals only now. On the new wet support set
+$M_r^1=L^\top M^1 L$ with the new lift and put
+$\hat v=L (M_r^1)^{-1}L^\top M^1v$. This preserves the impulse tested by $L$,
+since $L^\top M^1(v-\hat v)=0$. Write $\|x\|_M^2=x^\top Mx$.
+Testing~\cref{eq:momentum:wet-balance} by $y$ gives, for exact solves,
+\begin{equation}\label{eq:momentum:wet-work}
+ \begin{aligned}
+ \|\hat v\|_{M^1}^2-\|u\|_{M^0}^2
+  &=\sum_i s_i (Qy)_i^2
+    -\|(v-u)_D\|_{M^0_{DD}}^2\\
+  &\quad-\|v-\hat v\|_{M^1}^2 .
+ \end{aligned}
+\end{equation}
+Indeed, $\mathsf T+\mathsf T^\top=-\Delta M-Q^\top\operatorname{diag}(s)Q$.
+Completing squares leaves $\|v-y\|_{M^1}^2-\|u-y\|_{M^0}^2$:
+the isolated midpoint entries cancel and the terminal entries give
+the first loss. Orthogonality gives the second. The source work has no
+fixed sign. This is a transport identity, before forces and pressure.
+
+\emph{Optional signed repartition.}
+\code{LayerShear(momentum_correction=true)} adds $K_\Gamma$ in the fixed,
+uniform square channel of~\cref{sec:viscosity:layer-shear}, periodic
+along the layer, with free-slip walls and no solid. It uses the same
+two-atom rule as the shear stress but measures \emph{old face apertures},
+not incident cell volumes. Either phase can be lower ($-$) or upper
+($+$). In a monotone column with pure ends, one cut has weight one.
+For adjacent mixed rows with lower-phase apertures $p\ge q$, put
+$\delta=1-p+q$. In row order the pairs (lower width, weight) are
+\[
+ (1-\delta,(1-p)/\delta),\qquad (\delta,q/\delta).
+\]
+Widths are in cells; the upper width is complementary. Aligned cuts
+give no correction. For each cut and each phase use the stored old
+along-layer means $u_s,u_d,u_k,u_e$ in the cut row and three successive
+rows going into that phase, without rescaling even a mixed donor.
+All samples and both periodic neighbours of $d$ must be wet.
+
+For width $a$ let $g=u_d-u_s$, $r=u_k-u_d$. Repartitioning $[0,1+a]$
+from lengths $(a,1)$ to $(1,a)$ changes the gap of the two means
+from $g$ to some $G$. On either partition the integrated within-bin
+variance is the total variance about the common mean minus
+$a/(1+a)$ times the squared gap. Hence the first within-bin sum minus
+the second is $a(G^2-g^2)/(1+a)$. The slope rule estimates $G/g$ by
+$\beta$ and caps this signed difference:
+\[
+ \beta=\operatorname{clamp}\!\left(a+\frac{1-a^2}{2}\frac r g,a,1\right),
+ \qquad
+ \Phi=\max\!\left\{-P,\frac a{1+a}(\beta^2-1)g^2\right\}.
+\]
+Thus $-a(1-a)g^2\le\Phi\le0$; use zero correction for $g=0$.
+
+The cap assumes diffusion since time zero, not a measured local age.
+With $\nu_\pm=\mu_\pm/\dens_\pm>0$ define
+\[
+ \lambda=\sqrt{\nu_-/\nu_+}\in[1/2,2],\qquad
+ \alpha=\frac{\dens_+}{\lambda\dens_-},\qquad
+ b_\pm=\frac{2\sqrt{\nu_\pm(\max(t,0)+\dt)}}{h}.
+\]
+For profiles $U+A_\pm\operatorname{erf}(x/b_\pm)$ at outward distance
+$x$ in cells, equal shear fixes $A_-=-\alpha A_+$. The third exterior
+means fix the amplitude:
+\[
+ E_\pm=\int_{2+a_\pm}^{3+a_\pm}\operatorname{erf}(x/b_\pm)\dd x,
+ \qquad A_+=\frac{u_{e,+}-u_{e,-}}{E_++\alpha E_-}.
+\]
+Thus equal outer samples disable the correction even if the inner
+samples differ; this model cannot detect a shear reversal between them.
+On either partition the bin means fit at least as well as the constant
+far velocity. Thus both within-bin sums for this profile, and the
+magnitude of their difference, are bounded by
+\[
+ P_\pm=A_\pm^2\int_0^{1+a_\pm}\operatorname{erfc}^2(x/b_\pm)\dd x .
+\]
+For fixed data and bounded admissible ratio the caps tend to zero with
+both viscosities: the outer means of the error function tend to one and
+the integrals are $O(b_\pm)$. Even as $g$ vanishes,
+$\abs{\Phi/g}\le\sqrt{a(1-a)P}$ by the two bounds on $\abs{\Phi}$.
+At zero viscosity the correction is off.
+
+Let $\ell,r'$ be the preceding and following slots along the layer
+at donor row $d$, and $X=e_\ell-e_{r'}$, $Y=e_d-e_s$ differences of
+coordinate vectors. Each atom of weight $\omega$ adds, per phase,
+\[
+ K_\Gamma\mathrel{+}=\frac{\dens^p\dt h}{2}\,\omega\,\frac{\Phi}{g}
+       (XY^\top-YX^\top).
+\]
+The first term gives $+\Phi$ at $\ell$ and $-\Phi$ at $r'$ on the old
+data, apart from the common prefactor. The solve uses the same $y$ in
+both terms: the transpose returns the work even on disappearing slots.
+Both differences annihilate phase translations. The bound is on the
+frozen repartition, not on the updated velocity or its accuracy.
+Neither the geometric fluxes nor the pressure constraint change.
+
+\begin{implnote}
+\srcsym{src/two_phase/projection/wet_transport.jl}{transport_maps}
+and \srcsym{src/two_phase/two_velocity/aperture_solvers.jl}{_wet_transport_matrix!}
+assemble the transfer for
+\srcsym{src/two_phase/two_velocity/aperture_stepping.jl}{_aperture_transport}.
+The optional term is
+\srcsym{src/two_phase/two_velocity/layer_momentum.jl}{_layer_momentum};
+see \testsym{test/two_phase/two_velocity/layer_shear.jl}{Bounded layer momentum}.
+\end{implnote}
+
 \section{Which flux on which dual face}\label{sec:momentum:flux-rules}
 For the explicit schemes the face state of a dual face depends on the transport,
 on the kind of the dual face and, in two phases, on the staggered fractions next to it.

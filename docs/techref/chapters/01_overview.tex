@@ -611,8 +611,12 @@ events \apifun{observe!} with \apitype{SimulationState} and
       & \apitype{OneVelocityModel}, \apitype{TwoVelocityModel}
       & \cref{sec:overview:models}\\
     two-velocity projection (\code{pressure_projection} of \apitype{TwoVelocityModel})
-      & \apitype{CMDGFMProjection}
-      & \cref{sec:projection:cmdgfm}\\
+      & \apitype{CMDGFMProjection}, \apitype{MimeticProjection},
+        \apitype{FluxMimeticProjection}, \apitype{GeometricMimeticProjection}
+      & \cref{ch:projection}\\
+    viscous coupling (\code{interphase_drag} of \apitype{TwoVelocityModel})
+      & \apitype{InterphaseDrag}, \code{nothing}, \apitype{LayerShear} (Flux MM channels)
+      & \cref{ch:viscosity}\\
     CMDGFM preconditioner (\code{preconditioner} of \apitype{CMDGFMProjection})
       & \code{:block}, \code{:ilu}, \code{nothing}
       & \cref{sec:solvers:projection}\\
@@ -620,7 +624,7 @@ events \apifun{observe!} with \apitype{SimulationState} and
       & \apitype{CGFM}, \apitype{CSF}
       & \cref{sec:forces:surface-tension}\\
     momentum face states (\code{scheme} of \apitype{AdvectionOptions})
-      & \apitype{LaxWendroff}, \apitype{Upwind}, \apitype{Centred}, \apitype{Fromm}, \apitype{Minmod}, \apitype{MonotonizedCentral}, \apitype{VanLeer}, \apitype{Superbee}
+      & \apitype{LaxWendroff}, \apitype{Upwind}, \apitype{Centred}, \apitype{Fromm}, \apitype{Minmod}, \apitype{MonotonizedCentral}, \apitype{VanLeer}, \apitype{Superbee}, \apitype{SymmetryPreserving}
       & \cref{sec:momentum:states}\\
     states at level transitions (\code{amr_interface_scheme} of \apitype{AdvectionOptions})
       & \apitype{MonotonizedCentral} for \apitype{LaxWendroff} and \apitype{Centred}, otherwise the scheme itself
@@ -642,11 +646,19 @@ events \apifun{observe!} with \apitype{SimulationState} and
 \end{table}
 
 \Cref{tab:overview:options} lists the choices that select a method. The
-two-velocity method is the frozen interface fluxes with the CMDGFM
+default two-velocity method uses the frozen interface fluxes with the CMDGFM
 projection: the frozen interface fluxes, which the thesis
 derives but does not pursue~\thesis{\S6.3.4}, replace the projected
 liquid velocity of the thesis~\thesis{\S6.3.2}
-(\cref{sec:vof:frozen}). Every
+(\cref{sec:vof:frozen}).
+In the experimental flux mimetic method (Flux MM) the pressure projection
+and the transport of momentum share a non-diagonal inertia
+(\cref{sec:projection:flux-mm,sec:momentum:flux-mm}).
+The selector \apitype{SymmetryPreserving} then denotes the only supported
+momentum step, not the staggered scheme of \cref{sec:momentum:sp}.
+For a single graph in a uniform channel, \apitype{LayerShear} replaces the
+viscous shear and drag by one stress balance
+(\cref{sec:viscosity:layer-shear}). Every
 combination of velocity model and surface-tension method can be configured;
 the two-velocity transport applies to the two-velocity model only.
 \Cref{tab:overview:api} maps the public types to the chapters that
@@ -699,17 +711,20 @@ passes the projection of the velocity model to the system),
       \apitype{PhaseFaceScalar}, \apitype{TwoPhaseVelocity}, \apitype{Upwind},
       \apitype{Centred}, \apitype{LaxWendroff}, \apitype{Fromm},
       \apitype{Minmod}, \apitype{MonotonizedCentral}, \apitype{VanLeer},
-      \apitype{Superbee}\\
+      \apitype{Superbee}, \apitype{SymmetryPreserving}\\
     \ref{ch:cutcells}, solid & \apitype{GeometryField}, \apitype{PLICSolidGeometry}\\
     \ref{ch:forces}, forces & \apitype{SinglePhase}, \apitype{TwoPhase},
       \apitype{SurfaceTension}, \apitype{AbstractSurfaceTensionMethod},
       \apitype{CSF}, \apitype{CGFM}\\
     \ref{ch:viscosity}, viscosity & \apitype{StaggeredDiffusionOperator},
+      \apitype{InterphaseDrag}, \apitype{LayerShear},
       \apitype{VariableStaggeredDiffusionOperator},
       \apitype{StaggeredEllipticOperator}, \apitype{NoSlip},
       \apitype{FreeSlip}, \apitype{VelocityBoundaryConditions},
       \apitype{Inflow}, \apitype{Outflow}, \apitype{ZeroGradientVelocity}\\
     \ref{ch:projection}, projection & \apitype{ProjectionWorkspace},
+      \apitype{MimeticProjection}, \apitype{FluxMimeticProjection},
+      \apitype{ApertureProjectionStats},
       \apitype{CMDGFMProjection}, \apitype{CMDGFMProjectionSolver},
       \apitype{CMDGFMProjectionWorkspace}, \apitype{CMDGFMProjectionStats}\\
     \ref{ch:solvers}, solvers & \apitype{EllipticSolver},

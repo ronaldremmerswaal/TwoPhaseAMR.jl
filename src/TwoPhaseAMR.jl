@@ -61,7 +61,7 @@ export AbstractEmbeddedViscousClosure, WallDistanceClosure, LSStagClosure
 export LinearSolverOptions, MultigridOptions
 export AdvectionOptions, NavierStokesOptions, Adaptivity
 export SinglePhase, TwoPhase, SurfaceTension
-export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag
+export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag, LayerShear
 export NavierStokesSystem
 export NavierStokesWorkspace, step!, simulate!
 export FlowSimulation
@@ -222,6 +222,7 @@ include("mesh/adaptivity/instability_criteria.jl")
 include("two_phase/one_velocity.jl")
 # two_phase/two_velocity
 include("two_phase/two_velocity/interphase_drag.jl")
+include("two_phase/two_velocity/layer_shear.jl")
 include("two_phase/two_velocity/model.jl")
 # two_phase/diffusion
 include("two_phase/diffusion/variable_diffusion_ls_stag.jl")
@@ -275,6 +276,8 @@ include("single_phase/stepping.jl")
 include("two_phase/stepping.jl")
 # two_phase/two_velocity
 include("two_phase/two_velocity/stepping.jl")
+include("two_phase/two_velocity/layer_stress.jl")
+include("two_phase/two_velocity/layer_momentum.jl")
 include("two_phase/two_velocity/aperture_sources.jl")
 include("two_phase/two_velocity/aperture_stepping.jl")
 # navier_stokes

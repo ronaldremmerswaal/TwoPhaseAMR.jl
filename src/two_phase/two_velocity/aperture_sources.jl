@@ -10,6 +10,7 @@ end
 # velocity on the wet parts of the face. The grid-line normal is already one
 # unknown. Internal moments have no trace in R, but remain in the inertia.
 function _aperture_dissipation(op, model, diffusion, u)
+    model.interphase_drag isa LayerShear && return _layer_stiffness(op, model, diffusion, nothing)
     s = op.s
     faces = s.mesh.faces
     nf = length(faces)
@@ -124,7 +125,11 @@ function _aperture_viscous_step!(u, op, model, phase, dt, work, limit)
         stats.preconditioner = :none
         stats.cycles = 1
     else
-        A = _wet_viscous_operator!(work, op, model, diffusion, u, dt, diffusion.averaging)
+        A = if model.interphase_drag isa LayerShear
+            _layer_viscous_operator!(work, op, model, diffusion, u, dt)
+        else
+            _wet_viscous_operator!(work, op, model, diffusion, u, dt, diffusion.averaging)
+        end
         x = A.work.values
         rhs = _wet_stress_add!(fill!(resize!(work.rhs, length(x)), 0.0), A, x, -dt)
         B = _wet_viscous_block!(work, A)

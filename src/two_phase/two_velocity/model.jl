@@ -4,11 +4,13 @@
 
 Select separate intrinsic phase velocities and configure their
 pressure-projection method and their viscous coupling across the interface
-([`InterphaseDrag`](@ref) by default, `nothing` for none). The drag is
-independent of the projection and acts only with nonzero viscosities.
+([`InterphaseDrag`](@ref) by default, `nothing` for none). For a single
+layer in a free-slip channel, [`FluxMimeticProjection`](@ref) also accepts
+[`LayerShear`](@ref) in place of drag. Both couplings require viscosity
+to have an effect.
 """
 struct TwoVelocityModel{
-        P <: AbstractTwoVelocityProjection, D <: Union{Nothing, InterphaseDrag},
+        P <: AbstractTwoVelocityProjection, D <: _VelocityCoupling,
     } <: AbstractVelocityModel
     pressure_projection::P
     interphase_drag::D
@@ -19,7 +21,7 @@ struct TwoVelocityModel{
                 "pressure_projection must be an AbstractTwoVelocityProjection",
             ),
         )
-        _check_interphase_drag(interphase_drag)
+        _check_interphase_drag(pressure_projection, interphase_drag)
         return new{typeof(pressure_projection), typeof(interphase_drag)}(
             pressure_projection, interphase_drag,
         )
@@ -33,6 +35,10 @@ function TwoVelocityModel(;
     return TwoVelocityModel(pressure_projection, interphase_drag)
 end
 
-_check_interphase_drag(drag) = drag isa Union{Nothing, InterphaseDrag} || throw(
-    ArgumentError("interphase_drag must be an InterphaseDrag() or nothing"),
-)
+function _check_interphase_drag(projection, drag)
+    drag isa _VelocityCoupling ||
+        throw(ArgumentError("interphase_drag must be InterphaseDrag(), LayerShear() or nothing"))
+    drag isa LayerShear && !(projection isa FluxMimeticProjection) &&
+        throw(ArgumentError("LayerShear requires FluxMimeticProjection"))
+    return nothing
+end
