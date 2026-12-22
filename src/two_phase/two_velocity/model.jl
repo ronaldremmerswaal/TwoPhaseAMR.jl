@@ -14,11 +14,8 @@ inside the layer, and the tangential stresses. The remainder of the velocity
 field, which the layer does not represent, keeps the discretisation of the bulk.
 There are no extra unknowns and no parameters of the flow to supply. The
 corrections are fluxes between cells of one phase: they conserve the momentum,
-are Galilean invariant and vanish without shear.
-
-With this closure a time step is second-order accurate up to the frozen
-apertures of the interface transport: forces act for half a step before and after
-the transport, and the transport uses the velocity in the middle of the step.
+are Galilean invariant and vanish without shear. A time step keeps nothing from
+the steps before it: layers and velocities follow from the present state.
 """
 struct ShearLayer end
 

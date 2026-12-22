@@ -18,19 +18,6 @@ mutable struct ApertureWorkspace{T, M}
     start::Vector{T}
     layer::ShearLayerWorkspace
     tied::Bool                  # stock sliver inertia (false with ShearLayer)
-    # Velocity one step back and acceleration by forces and pressure on the face
-    # slots (NaN: dry), and the cell pressure, for a second-order step.
-    previous::Vector{T}
-    acceleration::Vector{T}
-    pressure::Vector{T}
-end
-
-"Forget the past: the next step starts first order."
-function _restart_aperture_step!(w::ApertureWorkspace)
-    empty!(w.previous)
-    empty!(w.acceleration)
-    empty!(w.pressure)
-    return w
 end
 
 """Diagnostics of a flux or geometric mimetic projection. `virtual_cells`
@@ -80,7 +67,7 @@ function _two_velocity_projection_workspace(s::ApertureSolver{T}) where {T}
         ntuple(_ -> FaceVelocity(m, T), 2),
         circulation, isnothing(circulation) ? nothing : _WetSolvers(s), nothing, nothing,
         isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[],
-        ShearLayerWorkspace(), true, T[], T[], T[]
+        ShearLayerWorkspace(), true
     )
 end
 
