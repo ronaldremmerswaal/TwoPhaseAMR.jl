@@ -506,19 +506,29 @@ function _layer_traces!(work, s, fit, k, id, h)
     return
 end
 
-"Velocity of the layers on the wet face slots, `NaN` where there is none."
-function layer_slots!(values, work::ShearLayerWorkspace, s)
+"""
+Velocity difference of the layers between slot `i` and its partner `j` for each
+pair `(i, j, stiffness)`, zero without a layer. Every fit gives the difference of
+its own profile, in which a uniform velocity cancels.
+"""
+function layer_differences!(values, work::ShearLayerWorkspace, s, pairs)
     n = length(s.mesh.faces)
-    fill!(resize!(values, 2n), 0.0)
-    total = fill!(resize!(work.total, 2n), 0.0)
-    for trace in work.traces
-        fit, p = work.fits[trace.fit], cld(trace.slot, n)
-        values[trace.slot] += trace.weight * layer_mean(fit, p, trace.za, trace.zb) *
-            layer_tangent(fit)[s.mesh.faces[mod1(trace.slot, n)].axis]
-        total[trace.slot] += trace.weight
+    index = fill!(resize!(work.index, 2n), 0)
+    for (k, (i, _, _)) in enumerate(pairs)
+        index[i] = k
     end
-    for i in eachindex(values)
-        values[i] = total[i] > 0 ? values[i] / total[i] : NaN
+    fill!(resize!(values, length(pairs)), 0.0)
+    total = fill!(resize!(work.total, length(pairs)), 0.0)
+    for trace in work.traces
+        k = index[trace.slot]
+        k > 0 || continue
+        fit, p = work.fits[trace.fit], cld(trace.slot, n)
+        values[k] += trace.weight * layer_tangent(fit)[s.mesh.faces[mod1(trace.slot, n)].axis] *
+            (layer_excess(fit, p, trace.za, trace.zb) - layer_excess(fit, p, layer_range(s, fit, pairs[k][2])...))
+        total[k] += trace.weight
+    end
+    for k in eachindex(values)
+        total[k] > 0 && (values[k] /= total[k])
     end
     return values
 end

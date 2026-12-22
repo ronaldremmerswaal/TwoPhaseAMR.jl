@@ -3,7 +3,8 @@
 
 Closure of `TwoVelocityModel` for shear layers on the interface that the mesh
 does not resolve, in place of [`InterphaseDrag`](@ref); requires
-[`FluxMimeticProjection`](@ref) and two viscous phases.
+[`FluxMimeticProjection`](@ref), two viscous phases and a uniform mesh without
+embedded solids.
 
 Every interface segment carries a two-fluid Rayleigh layer (error-function
 profiles with continuous velocity and traction) that is fitted in every step to
