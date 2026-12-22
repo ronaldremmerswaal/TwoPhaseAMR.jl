@@ -16,6 +16,19 @@ mutable struct ApertureWorkspace{T, M}
     revision::UInt
     values::Vector{T}
     start::Vector{T}
+    layer::ShearLayerWorkspace
+    # Velocity one step back and acceleration of the last force step on the
+    # face slots (NaN: dry), with the length of the step between them.
+    previous::Vector{T}
+    acceleration::Vector{T}
+    previous_step::T
+end
+
+"Forget the past: the next step starts first order."
+function _restart_aperture_step!(w::ApertureWorkspace)
+    empty!(w.previous)
+    empty!(w.acceleration)
+    return w
 end
 
 """Diagnostics of a flux or geometric mimetic projection. `virtual_cells`
@@ -64,7 +77,8 @@ function _two_velocity_projection_workspace(s::ApertureSolver{T}) where {T}
     return ApertureWorkspace{T, typeof(m)}(
         ntuple(_ -> FaceVelocity(m, T), 2),
         circulation, isnothing(circulation) ? nothing : _WetSolvers(s), nothing, nothing,
-        isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[]
+        isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[],
+        ShearLayerWorkspace(), T[], T[], zero(T)
     )
 end
 

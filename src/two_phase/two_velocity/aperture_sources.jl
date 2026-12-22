@@ -6,6 +6,9 @@ function _source_apertures(s, field)
     return view(s.apertures, 1:n), view(s.apertures, (n + 1):2n)
 end
 
+_aperture_drag(drag) = drag
+_aperture_drag(::ShearLayer) = InterphaseDrag()
+
 # R averages the two intrinsic velocities with the mass fluxes per unit
 # velocity on the wet parts of the face. The grid-line normal is already one
 # unknown. Internal moments have no trace in R, but remain in the inertia.
@@ -27,7 +30,7 @@ function _aperture_dissipation(op, model, diffusion, u)
     end
     rows, columns, weights = Int[], Int[], Float64[]
     ri, rj, rv = Int[], Int[], Float64[]
-    drag = model.interphase_drag
+    drag = _aperture_drag(model.interphase_drag)
     nu = _interphase_viscosity(Float64, rho, model.dynamic_viscosity)
     for (f, face) in pairs(faces)
         l, g = cols[f], cols[nf + f]
@@ -82,7 +85,7 @@ function _wet_viscous_operator!(work, op, model, diffusion, u, dt, averaging)
         liquid[f] = gas[f] = 0
     end
     rho, mu = model.density, model.dynamic_viscosity
-    closure = model.interphase_drag
+    closure = _aperture_drag(model.interphase_drag)
     nu = _interphase_viscosity(Float64, rho, mu)
     for (f, meshface) in pairs(s.mesh.faces)
         l, g = liquid[f], gas[f]
@@ -310,6 +313,10 @@ function _aperture_sources!(
     )
     unresolved[] = 0
     all(iszero, model.dynamic_viscosity) || _aperture_viscous_step!(u, op, model, phase, dt, work, limit)
+    return _aperture_forces!(u, op, model, dt, unresolved, work)
+end
+
+function _aperture_forces!(u, op, model, dt, unresolved, work)
     tension = !iszero(model.sigma)
     gravity = any(!iszero, model.gravity)
     tension || gravity || return u

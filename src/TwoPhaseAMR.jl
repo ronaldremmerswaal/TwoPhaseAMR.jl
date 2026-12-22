@@ -61,7 +61,7 @@ export AbstractEmbeddedViscousClosure, WallDistanceClosure, LSStagClosure
 export LinearSolverOptions, MultigridOptions
 export AdvectionOptions, NavierStokesOptions, Adaptivity
 export SinglePhase, TwoPhase, SurfaceTension
-export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag
+export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag, ShearLayer
 export NavierStokesSystem
 export NavierStokesWorkspace, step!, simulate!
 export FlowSimulation

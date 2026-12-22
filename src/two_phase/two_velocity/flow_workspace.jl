@@ -89,6 +89,7 @@ function _reconfigure_two_velocity_flow_workspace(state, model, advection)
         # sharing this solver cache. Its next gather still needs the new size.
         resize!(work.values, 2length(mesh.faces))
         work.start = work.values
+        _restart_aperture_step!(work)
     else
         _resize_face_field!(work.liquid_fraction_x, mesh)
         _resize_face_field!(work.liquid_fraction_y, mesh)

@@ -37,8 +37,10 @@ end
 
 # Fuse the products of WetTransport.transport with midpoint elimination and
 # restriction. Flux has no auxiliary T modes. The two skew terms are applied
-# as column updates in the same fixed liquid/gas order as the inertia.
-function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs)
+# as column updates in the same fixed liquid/gas order as the inertia. With
+# `midpoint`, every trace with inertia at both ends of the step is transported
+# with the mean of its two values; only births and deaths use the terminal one.
+function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs, midpoint = false)
     p, q = old.metric, new.metric
     K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w)
     w.mid_t = _cmdgfm_transpose!(w.mid_t, mid, w.cursors)
@@ -55,7 +57,8 @@ function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs)
     ptr[1] = 1
     for (i, j) in pairs(slots)
         empty!(w.touched)
-        centred = _aperture_centred(p.M, q.M, j)
+        unchanged = _aperture_centred(p.M, q.M, j)
+        centred = unchanged || (midpoint && p.M[j, j] > 0 && q.M[j, j] > 0)
         for k in nzrange(mid, j)
             r, x = rowvals(mid)[k], nonzeros(mid)[k]
             for l in nzrange(K, r)
@@ -69,12 +72,20 @@ function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs)
             _wet_add_column!(w, j, w.mid_t, r, (p.mass[r] + q.mass[r]) * x / 4)
         end
         if centred
-            # M[:,j] == N[:,j], so their difference vanishes exactly.
             for row in w.touched
                 w.values[row] *= 0.5
                 rhs[row] -= w.values[row] * u[j]
             end
-            _wet_add_column!(w, j, q.M, j, 1.0)
+            if unchanged
+                # M[:,j] == N[:,j], so their difference vanishes exactly.
+                _wet_add_column!(w, j, q.M, j, 1.0)
+            else
+                for (A, scale) in ((p.M, -0.25), (q.M, 0.25)), k in nzrange(A, j)
+                    rhs[rowvals(A)[k]] += scale * nonzeros(A)[k] * u[j]
+                end
+                _wet_add_column!(w, j, p.M, j, 0.25)
+                _wet_add_column!(w, j, q.M, j, 0.75)
+            end
         else
             _wet_add_column!(w, j, p.M, j, 0.5)
             _wet_add_column!(w, j, q.M, j, 0.5)

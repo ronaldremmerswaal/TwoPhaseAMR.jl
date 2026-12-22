@@ -18,8 +18,10 @@
 Layer on one interface segment: chord midpoint `point`, unit `normal` from liquid
 to gas, chord `length`, interface `velocity` along `layer_tangent(fit)`,
 `amplitude[p]` and `thickness[p]` of `u = velocity + amplitude[p] erf(z / thickness[p])`
-in phase `p` (1 liquid, 2 gas; `z` is the distance from the segment into the phase)
-and the interface `traction` (force per length of the gas on the liquid).
+in phase `p` (1 liquid, 2 gas; `z` is the distance from the segment into the phase),
+the interface `traction` (force per length of the gas on the liquid), the
+`confidence` in `0..1` (amplitude and traction contain it already) and the liquid
+and the gas cell at the segment (`cells`, equal in a cut cell).
 """
 struct ShearLayerFit
     point::NTuple{2, Float64}
@@ -29,6 +31,8 @@ struct ShearLayerFit
     traction::Float64
     amplitude::NTuple{2, Float64}
     thickness::NTuple{2, Float64}
+    confidence::Float64
+    cells::NTuple{2, Int}
 end
 
 "Wet segment of slot `f + (p - 1) n` seen from fit `fit`: normalised weight and distances `za`, `zb` of its ends."
@@ -181,7 +185,7 @@ end
 # of that phase: never across another interface or a solid.
 function _layer_cells!(work, s, segment, seed, k)
     (; point, normal) = segment
-    fit = ShearLayerFit(point, normal, 0.0, 0.0, 0.0, (0.0, 0.0), (1.0, 1.0))
+    fit = ShearLayerFit(point, normal, 0.0, 0.0, 0.0, (0.0, 0.0), (1.0, 1.0), 1.0, (0, 0))
     t = s.topology
     n = length(s.mesh.faces)
     for p in 1:2
@@ -216,7 +220,7 @@ end
 # Qt holds the reconstruction by cell row.
 function _layer_data!(work, s, field, Qt, segment)
     (; point, normal) = segment
-    fit = ShearLayerFit(point, normal, 0.0, 0.0, 0.0, (0.0, 0.0), (1.0, 1.0))
+    fit = ShearLayerFit(point, normal, 0.0, 0.0, 0.0, (0.0, 0.0), (1.0, 1.0), 1.0, (0, 0))
     tangent = layer_tangent(fit)
     n = length(s.mesh.faces)
     count = 0
@@ -368,7 +372,11 @@ function _layer_solve(data, mu, nu, h)
         end
         accepted && max(abs(dx), abs(dy)) > 1.0e-9 || break
     end
-    return uI, T, D
+    # Fade out where the profile does not explain the data (reversed or
+    # oscillating shear): those velocities belong to the bulk scheme.
+    unexplained = (value - prior * y^2) / spread
+    c = clamp(1 - unexplained / 0.1, 0.0, 1.0)
+    return uI, T, D, c^2 * (3 - 2c)
 end
 
 # ---------------------------------------------------------------- all layers
@@ -400,10 +408,11 @@ function shear_layers!(work::ShearLayerWorkspace, s, Qt, field, u, density, visc
         h = s.topology.spacing[maximum(seed)]
         solution = _layer_solve(work.data, viscosity, nu, h)
         isnothing(solution) && return
-        uI, T, D = solution
+        uI, T, D, confidence = solution
+        T *= confidence
         fit = ShearLayerFit(
             point, normal, chord, uI, 2_INV_SQRT_PI * T,
-            (-T * D[1] / viscosity[1], T * D[2] / viscosity[2]), D
+            (-T * D[1] / viscosity[1], T * D[2] / viscosity[2]), D, confidence, seed
         )
         push!(work.fits, fit)
         _layer_traces!(work, s, fit, length(work.fits), id, h)
@@ -459,8 +468,11 @@ function _layer_traces!(work, s, fit, k, id, h)
         slope = (p == 1 ? -1.0 : 1.0) * fit.normal[3 - face.axis]
         along = abs(slope) > 1.0e-12 ? shift / slope : 0.0
         x = face.axis == 1 ? (x[1], x[2] + along) : (x[1] + along, x[2])
-        w = fit.length * _layer_window((tangent[1] * x[1] + tangent[2] * x[2]) / h)
-        w > 1.0e-14 * h && _layer_reach((za + zb) / 2 / h) > 0 || continue
+        # Between two interfaces the near one dominates.
+        z = (za + zb) / 2h
+        w = fit.length * _layer_window((tangent[1] * x[1] + tangent[2] * x[2]) / h) *
+            _layer_reach(z) / (z^2 + 0.01)
+        w > 1.0e-14 * h || continue
         work.total[slot] += w
         push!(work.traces, ShearLayerTrace(slot, k, w, za, zb))
     end
