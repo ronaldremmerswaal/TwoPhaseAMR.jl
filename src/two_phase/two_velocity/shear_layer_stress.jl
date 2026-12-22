@@ -73,8 +73,7 @@ Viscous operator of one step. `layer` holds the squares of the fitted layers and
 their weight in `weights`, act on faces with a single velocity, `trace`.
 """
 struct LayerStress
-    shares::Vector{_LayerShare}
-    offsets::Vector{Int}            # shares of fit k: offsets[k]:(offsets[k + 1] - 1)
+    shares::Vector{NTuple{2, _LayerShare}}      # of every fit
     partner::Matrix{Int}            # cell that carries the stress of a thin part
     own::Matrix{Float64}            # share of it that stays
     unit::Matrix{NTuple{2, Float64}}    # unit layers in a cell part for the fit `fresh`
@@ -94,7 +93,7 @@ struct LayerStress
     vectors::NTuple{7, Vector{Float64}}
 end
 LayerStress(nc = 0) = LayerStress(
-    _LayerShare[], Int[], zeros(Int, nc, 2), ones(nc, 2), fill((0.0, 0.0), nc, 2), zeros(Int, nc, 2),
+    NTuple{2, _LayerShare}[], zeros(Int, nc, 2), ones(nc, 2), fill((0.0, 0.0), nc, 2), zeros(Int, nc, 2),
     _SquareRows(), _SquareRows(), Int[], Int[], falses(nc), Float64[], Float64[], Float64[],
     Tuple{Int, Int, Float64, Float64}[], Int[], Int[], Float64[], ntuple(_ -> Float64[], 7)
 )
@@ -116,14 +115,9 @@ end
 @inline _unit_layer(D, mu, p, za, zb) =
     (p == 1 ? -1.0 : 1.0) * sqrt(pi) / 2 * D[p] / mu[p] * _erf_mean(za / D[p], zb / D[p])
 
-"All profiles of a fit in that average."
-@inline function _unit_layer(shares::AbstractVector, mu, p, za, zb)
-    x = 0.0
-    for share in shares
-        x += share.scale * _unit_layer(share.D, mu, p, za, zb)
-    end
-    return x
-end
+"Both profiles of a fit in that average, for a unit jump."
+@inline _unit_jump((thin, linear)::NTuple{2, _LayerShare}, mu, p, za, zb) =
+    thin.scale * _unit_layer(thin.D, mu, p, za, zb) + linear.scale * _unit_layer(linear.D, mu, p, za, zb)
 
 # ---------------------------------------------------------------- cell velocities
 
@@ -159,26 +153,26 @@ end
     return ((_aperture_row(c, p, d), own), (_aperture_row(w.partner[c, p], p, d), 1 - own))
 end
 
-"Unit layers of `fit` in cell `c`, phase `p`: tangential velocity of the cell for each of its shares."
+"Tangential velocity of phase `p` in cell `c` for unit traction in the two profiles of fit `k`."
 function _unit_layer_cell(w, s, Qt, k, fit, mu, c, p)
     w.fresh[c, p] == k && return w.unit[c, p]
     n, tangent = length(s.mesh.faces), layer_tangent(fit)
-    shares = view(w.shares, _fit_shares(w, k))
-    x = (0.0, 0.0)
+    thin, linear = w.shares[k]
+    x = y = 0.0
     for d in 1:2, (q, share) in _cell_rows(w, c, p, d)
         iszero(share * tangent[d]) && continue
         for e in nzrange(Qt, q)
             i = rowvals(Qt)[e]
             v = share * tangent[d] * nonzeros(Qt)[e] * tangent[s.mesh.faces[mod1(i, n)].axis]
             iszero(v) && continue
-            range = layer_range(s, fit, i)
-            x = ntuple(m -> m <= length(shares) ? x[m] + v * _unit_layer(shares[m].D, mu, p, range...) : 0.0, 2)
+            za, zb = layer_range(s, fit, i)
+            x += v * _unit_layer(thin.D, mu, p, za, zb)
+            y += v * _unit_layer(linear.D, mu, p, za, zb)
         end
     end
     w.fresh[c, p] = k
-    return w.unit[c, p] = x
+    return w.unit[c, p] = (x, y)
 end
-@inline _fit_shares(w, k) = w.offsets[k]:(w.offsets[k + 1] - 1)
 
 "Entries of `x t . U` for the velocity of phase `p` in cell `c`."
 @inline function _tangential!(rows, w, Qt, tangent, c, p, x)
@@ -199,19 +193,16 @@ end
 # ---------------------------------------------------------------- squares
 
 function _layer_shares!(w, s, Qt, fits, mu, nu, dt)
+    fill!(w.fresh, 0)
     empty!(w.shares)
-    push!(empty!(w.offsets), 1)
     for (k, fit) in pairs(fits)
         far = 1.0e4 * maximum(c -> s.topology.spacing[c], fit.cells)
         thin = ntuple(p -> _layer_mid(fit.thickness[p], nu[p], dt), 2)
-        first = length(w.shares) + 1
-        push!(w.shares, _LayerShare(thin, fit.confidence), _LayerShare((far, far), 1 - fit.confidence))
-        push!(w.offsets, first + 2)
+        push!(w.shares, (_LayerShare(thin, fit.confidence), _LayerShare((far, far), 1 - fit.confidence)))
         gas = _unit_layer_cell(w, s, Qt, k, fit, mu, fit.cells[2], 2)
         liquid = _unit_layer_cell(w, s, Qt, k, fit, mu, fit.cells[1], 1)
-        for m in 1:2
-            share, jump = w.shares[first + m - 1], gas[m] - liquid[m]
-            w.shares[first + m - 1] = _LayerShare(share.D, jump > 0 ? share.scale / jump : 0.0)
+        w.shares[k] = map(w.shares[k], gas, liquid) do share, u, v
+            _LayerShare(share.D, u > v ? share.scale / (u - v) : 0.0)
         end
     end
     return
@@ -221,7 +212,7 @@ end
 function _layer_squares!(w, s, Qt, layer, mu)
     rows, n = _clear!(w.layer), length(s.mesh.faces)
     for (k, fit) in pairs(layer.fits)
-        scale = sum(m -> w.shares[m].scale, _fit_shares(w, k))
+        scale = w.shares[k][1].scale + w.shares[k][2].scale
         scale > 0 || continue
         _jump!(rows, w, Qt, fit, 1.0)
         _close!(rows, fit.length * scale)
@@ -236,11 +227,10 @@ function _layer_squares!(w, s, Qt, layer, mu)
         before = _unit_layer_cell(w, s, Qt, t.fit, fit, mu, i, p)
         after = _unit_layer_cell(w, s, Qt, t.fit, fit, mu, j, p)
         stress = total = 0.0
-        for (m, at) in pairs(_fit_shares(w, t.fit))
-            share = w.shares[at]
+        for (share, u, v) in zip(w.shares[t.fit], before, after)
             total += share.scale
             flux = s.apertures[t.slot] * h * across * _gauss_mean(t.za / share.D[p], t.zb / share.D[p])
-            C = flux / (after[m] - before[m])
+            C = flux / (v - u)
             # The profile varies on the scale of its thickness at least.
             0 < C < Inf && (stress += share.scale * min(C, 4mu[p] * s.apertures[t.slot] * max(1.0, h / share.D[p])))
         end
@@ -320,7 +310,7 @@ function _mixture_layer(w, s, Qt, f, fit, shares, mu)
     n, tangent = length(s.mesh.faces), layer_tangent(fit)
     function value(slot)
         t = tangent[s.mesh.faces[mod1(slot, n)].axis]
-        return iszero(t) ? 0.0 : t * _unit_layer(shares, mu, cld(slot, n), layer_range(s, fit, slot)...)
+        return iszero(t) ? 0.0 : t * _unit_jump(shares, mu, cld(slot, n), layer_range(s, fit, slot)...)
     end
     w.trace[f] > 0 && return value(s.apertures[f] > 0 ? f : n + f)
     sum = Ref(0.0)
@@ -356,7 +346,7 @@ function _near_squares!(w, s, Qt, layer, diffusion, mu)
     seen, stamp = fill!(resize!(w.seen, length(weights)), 0), fill!(resize!(w.stamp, n), 0)
     value = resize!(w.value, n)
     for t in layer.traces       # in the order of the fits
-        fit, shares = layer.fits[t.fit], view(w.shares, _fit_shares(w, t.fit))
+        fit, shares = layer.fits[t.fit], w.shares[t.fit]
         h, tangent = s.topology.spacing[fit.cells[1]], layer_tangent(fit)
         for e in nzrange(strain, mod1(t.slot, n))
             q = rowvals(strain)[e]
@@ -413,7 +403,6 @@ end
 function _layer_stress!(w::LayerStress, op, model, diffusion, layer, dt)
     s, Qt = op.s, layer.gather
     mu, rho = model.dynamic_viscosity, model.density
-    fill!(w.fresh, 0)
     _layer_support!(w, s)
     _layer_columns!(w, op)
     _layer_shares!(w, s, Qt, layer.fits, mu, mu ./ rho, dt)

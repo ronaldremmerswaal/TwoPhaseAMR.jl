@@ -142,10 +142,11 @@ function volume(
     return (; accepted = true, count = 0, max_support = 0, M, T, mass)
 end
 
-# Upwind share of the momentum flux between parts of volume a and b of one
-# phase: zero for equal parts, one next to a sliver. Central transport keeps the
-# kinetic energy of a part that drains into its neighbour while its mass goes to
-# zero, so its velocity would grow like the inverse root of the mass.
+# Upwind share of the momentum flux between parts of one phase that fill the
+# shares a and b of their cells: zero for equal parts, one next to a sliver.
+# Central transport keeps the kinetic energy of a part that drains into its
+# neighbour while its mass goes to zero, so its velocity would grow like the
+# inverse root of the mass.
 @inline function upwind_share(a, b)
     hi = max(a, b)
     return hi > 0 ? (1 - min(a, b) / hi)^4 : 0.0
@@ -171,7 +172,10 @@ function cell_flux(s, flux, work = nothing, volume = nothing)
         iszero(F) && continue
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
         c = isnothing(volume) ? 0.0 : abs(F) / 2 *
-            upwind_share(s.V[i, p] + volume[i, p], s.V[j, p] + volume[j, p])
+            upwind_share(
+            (s.V[i, p] + volume[i, p]) / s.topology.spacing[i]^2,
+            (s.V[j, p] + volume[j, p]) / s.topology.spacing[j]^2
+        )
         for d in 1:2
             a, b = 4(i - 1) + 2(p - 1) + d, 4(j - 1) + 2(p - 1) + d
             rows[count + 1], cols[count + 1], values[count + 1] = a, b, F / 2 - c
