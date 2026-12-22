@@ -5,11 +5,15 @@
 #
 #   u' K u = sum_k (len_k / J_k) j_k^2                            interface traction
 #          + sum_S w C_S (t . (U_j - U_i))^2                      layer stress through wet segments
-#          + sum_r W_r (e_r R u - sum_k w_rk g_rk j_k / J_k)^2    stress rows of the mesh on the rest
+#          + sum_r W_r (1 - c_r) (e_r R u)^2                      stress rows of the mesh
+#          + sum_r W_r c_r (e_r R u - sum_k w_rk g_rk j_k / J_k)^2    and the same without the layer
 #
 # C_S is the momentum flux of the layer through the wet segment S between cells i
 # and j per unit difference of its cell velocities, e_r a strain row of the mesh, R
-# the mass-weighted mixture and g_rk the strain that row r sees in the unit layer.
+# the mass-weighted mixture and g_rk the strain that row r sees in the unit layer. The
+# share c_r of a row fades with its distance from the interface. It must blend the two
+# squares: a faded strain inside one square would leave stress of the layer in the
+# row, and the row would hand it back to the interface as traction.
 # The fitted thicknesses only change positive coefficients: K is symmetric positive
 # semidefinite and conserves momentum for any fit. The stresses of a straight
 # Rayleigh layer are exact in every cell and phase, at any slope and thickness.
@@ -86,7 +90,7 @@ struct LayerStress
     weights::Vector{Float64}
     face::Vector{Float64}
     strain::Vector{Float64}
-    views::Vector{Tuple{Int, Int, Float64, Float64}}    # row, fit, weight, strain of its layer
+    views::Vector{Tuple{Int, Int, Float64, Float64, Float64}}   # row, fit, weight, strain of the layer, share
     seen::Vector{Int}
     stamp::Vector{Int}
     value::Vector{Float64}
@@ -95,7 +99,7 @@ end
 LayerStress(nc = 0) = LayerStress(
     NTuple{2, _LayerShare}[], Tuple{Int, Float64}[], fill(1:0, nc, 2), fill((0.0, 0.0), nc, 2), zeros(Int, nc, 2),
     _SquareRows(), _SquareRows(), Int[], Int[], falses(nc), Float64[], Float64[], Float64[],
-    Tuple{Int, Int, Float64, Float64}[], Int[], Int[], Float64[], ntuple(_ -> Float64[], 7)
+    Tuple{Int, Int, Float64, Float64, Float64}[], Int[], Int[], Float64[], ntuple(_ -> Float64[], 7)
 )
 
 # ---------------------------------------------------------------- profile
@@ -371,7 +375,7 @@ function _near_squares!(w, s, Qt, layer, diffusion, mu)
                 end
                 g += nonzeros(strain_transpose)[k] * value[f]
             end
-            push!(views, (q, t.fit, weight, reach * g))
+            push!(views, (q, t.fit, weight, g, reach))
         end
     end
     for f in 1:n
@@ -380,25 +384,31 @@ function _near_squares!(w, s, Qt, layer, diffusion, mu)
             q = rowvals(strain)[e]
             seen[q] == -1 && continue
             seen[q] = -1
-            push!(views, (q, 0, 0.0, 0.0))
+            push!(views, (q, 0, 0.0, 0.0, 0.0))
         end
     end
     sort!(views)
     at = 1
     while at <= length(views)
-        q, total, stop = views[at][1], 0.0, at
+        q, total, share, stop = views[at][1], 0.0, 0.0, at
         while stop <= length(views) && views[stop][1] == q
             total += views[stop][3]
+            share += views[stop][3] * views[stop][5]
             stop += 1
         end
-        for k in nzrange(strain_transpose, q)
-            _mixture!(rows, w, s, Qt, rowvals(strain_transpose)[k], nonzeros(strain_transpose)[k])
+        total > 0 && (share /= total)
+        for (part, layered) in ((1 - share, false), (share, true))
+            part > 0 || continue
+            for k in nzrange(strain_transpose, q)
+                _mixture!(rows, w, s, Qt, rowvals(strain_transpose)[k], nonzeros(strain_transpose)[k])
+            end
+            for m in at:(stop - 1)
+                _, k, weight, g, reach = views[m]
+                layered && !iszero(weight * g) &&
+                    _jump!(rows, w, Qt, layer.fits[k], -weight * reach / (total * share) * g)
+            end
+            _close!(rows, part * stress_weights[q])
         end
-        for m in at:(stop - 1)
-            _, k, weight, g = views[m]
-            iszero(weight * g) || _jump!(rows, w, Qt, layer.fits[k], -weight / total * g)
-        end
-        _close!(rows, stress_weights[q])
         weights[q] = 0.0
         at = stop
     end

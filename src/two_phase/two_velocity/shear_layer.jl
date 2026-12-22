@@ -577,7 +577,10 @@ function shear_layer_impulse!(work::ShearLayerWorkspace, s, volume, flux, densit
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
         tangent = layer_tangent(fit)
         F = flux[p][f] * density[p]
-        c = abs(F) / 2 * WetTransport.upwind_share(s.V[i, p] + volume[i, p], s.V[j, p] + volume[j, p])
+        c = abs(F) / 2 * WetTransport.upwind_share(
+            (s.V[i, p] + volume[i, p]) / s.topology.spacing[i]^2,
+            (s.V[j, p] + volume[j, p]) / s.topology.spacing[j]^2
+        )
         mean = layer_excess(fit, p, trace.za, trace.zb)
         a, b = layer_cell(s, Qt, fit, i, p), layer_cell(s, Qt, fit, j, p)
         stress = dt * density[p] * s.apertures[trace.slot] * s.topology.area[f] *
