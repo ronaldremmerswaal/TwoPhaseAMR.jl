@@ -126,45 +126,35 @@ function ties!(add!, mesh, topology, apertures, density, inertia = nothing)
     return
 end
 
-"""A wet face slot below half an aperture. A sliver has no velocity of its own:
-relative to the mean of its `partners`, the larger faces of the same phase nearby
-weighted with their `shares`, it moves with the fitted layer. The `stiffness` that
-holds it there grows like `(SLIVER / a)^4` from zero at one half. There must be no
-threshold and no choice between equal partners, where the smallest wave would
-decide."""
-struct Sliver
-    slot::Int
-    partners::NTuple{6, Int}
-    shares::NTuple{6, Float64}
-    stiffness::Float64
-end
-const SLIVER = 0.05
-
+"""Wet slots below half an aperture, each with the largest face of the same phase
+nearby as partner (the donor rule of `ties!`) and a stiffness that grows like
+`(SLIVER / a)^4` from zero at one half, per density and cell area: `(slot, partner,
+stiffness)`. A sliver has no velocity of its own: relative to its partner it moves
+with the fitted layer. There must be no threshold, where faces of almost equal
+aperture would be treated differently."""
 function slivers(s)
     n = length(s.mesh.faces)
-    found = Sliver[]
+    pairs = Tuple{Int, Int, Float64}[]
     for i in s.wet
         a = s.apertures[i]
         a < 0.5 || continue
         f, p = mod1(i, n), cld(i, n)
+        slot(g) = g + (p - 1) * n
         ring = TP._mimetic_face_ring(s.topology, f, s.mesh.faces[f].axis)
-        excess = map(g -> g > 0 && g != f ? max(s.apertures[g + (p - 1) * n] - a, 0.0) : 0.0, ring)
-        total = sum(excess)
-        total > 0 || continue
+        larger(g) = g > 0 && s.apertures[slot(g)] > a
+        j = TP._mimetic_donor(s.topology, s.mesh, ring, slot, larger, s.apertures)
+        j == 0 && continue
         stiffness = (min(SLIVER / a, 30.0)^4 - (2 * SLIVER)^4) * s.density[p] * s.topology.area[f]^2
-        push!(found, Sliver(i, map((g, e) -> e > 0 ? g + (p - 1) * n : 0, ring, excess), excess ./ total, stiffness))
+        push!(pairs, (i, j, stiffness))
     end
-    return found
+    return pairs
 end
+const SLIVER = 0.05
 
-function sliver_stiffness(slivers, n)
+function sliver_stiffness(pairs, n)
     rows, cols, values = Int[], Int[], Float64[]
-    for sliver in slivers
-        slots, weights = (sliver.slot, sliver.partners...), (1.0, .-sliver.shares...)
-        for (i, a) in zip(slots, weights), (j, b) in zip(slots, weights)
-            i > 0 && j > 0 || continue
-            push!(rows, i); push!(cols, j); push!(values, sliver.stiffness * a * b)
-        end
+    for (i, j, w) in pairs
+        append!(rows, (i, j, i, j)); append!(cols, (i, j, j, i)); append!(values, (w, w, -w, -w))
     end
     return sparse(rows, cols, values, n, n)
 end

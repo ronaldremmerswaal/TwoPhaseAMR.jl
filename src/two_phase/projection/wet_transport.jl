@@ -142,22 +142,11 @@ function volume(
     return (; accepted = true, count = 0, max_support = 0, M, T, mass)
 end
 
-# Upwind share of the momentum flux between parts of one phase that fill the
-# shares a and b of their cells: zero for equal parts, one next to a sliver.
-# Central transport keeps the kinetic energy of a part that drains into its
-# neighbour while its mass goes to zero, so its velocity would grow like the
-# inverse root of the mass.
-@inline function upwind_share(a, b)
-    hi = max(a, b)
-    return hi > 0 ? (1 - min(a, b) / hi)^4 : 0.0
-end
-
 # K is the skew part of centred cell momentum transfer. F already includes dt.
-# No interpolation to dual faces or division by a staggered fraction. With the
-# volumes at the end of the step, unequal parts exchange momentum upwind.
-function cell_flux(s, flux, work = nothing, volume = nothing)
+# No interpolation to dual faces or division by a staggered fraction.
+function cell_flux(s, flux, work = nothing)
     n = 4size(s.V, 1)
-    capacity = (isnothing(volume) ? 8 : 24) * length(s.mesh.faces)
+    capacity = 8length(s.mesh.faces)
     if isnothing(work)
         rows, cols, values = Int[], Int[], Float64[]
         out, scratch = zeros(n), nothing
@@ -171,21 +160,12 @@ function cell_flux(s, flux, work = nothing, volume = nothing)
         F = flux[p][f] * s.density[p]
         iszero(F) && continue
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-        c = isnothing(volume) ? 0.0 : abs(F) / 2 *
-            upwind_share(
-            (s.V[i, p] + volume[i, p]) / s.topology.spacing[i]^2,
-            (s.V[j, p] + volume[j, p]) / s.topology.spacing[j]^2
-        )
         for d in 1:2
             a, b = 4(i - 1) + 2(p - 1) + d, 4(j - 1) + 2(p - 1) + d
-            rows[count + 1], cols[count + 1], values[count + 1] = a, b, F / 2 - c
-            rows[count + 2], cols[count + 2], values[count + 2] = b, a, -F / 2 - c
+            rows[count + 1], cols[count + 1], values[count + 1] = a, b, F / 2
+            rows[count + 2], cols[count + 2], values[count + 2] = b, a, -F / 2
             count += 2
             out[a] += F; out[b] -= F
-            iszero(c) && continue
-            rows[count + 1], cols[count + 1], values[count + 1] = a, a, c
-            rows[count + 2], cols[count + 2], values[count + 2] = b, b, c
-            count += 2
         end
     end
     K = WetGeometry.assemble_csc!(
@@ -238,8 +218,8 @@ end
 
 # Δ(m Q) = Δm Qmid + mmid ΔQ. Extend only the test map in time across
 # an empty endpoint: a zero-mass phase has no old velocity to sample.
-function transport_maps(b, a, p, q, flux, work = nothing; upwind = false)
-    K, out = cell_flux(b, flux, work, upwind ? a.V : nothing)
+function transport_maps(b, a, p, q, flux, work = nothing)
+    K, out = cell_flux(b, flux, work)
     # Initial data need not be projected. WY has a frozen dilation source;
     # use the actual mass change, including the two directional sweeps and
     # fraction snapping. It vanishes for an exactly solenoidal carrier.

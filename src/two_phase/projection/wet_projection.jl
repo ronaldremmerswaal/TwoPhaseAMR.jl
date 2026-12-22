@@ -394,7 +394,7 @@ function assemble(
     )
     metric.accepted || error("wet metric failed: $(metric.reason)")
     n = length(s.mesh.faces)
-    slivers = tied ? WG.Sliver[] : WG.slivers(s)
+    slivers = tied ? Tuple{Int, Int, Float64}[] : WG.slivers(s)
     inertia = isempty(slivers) ? metric.M : metric.M + WG.sliver_stiffness(slivers, 2n)
     old_carrier = isnothing(previous) ? nothing : previous.carrier
     if isempty(shared)
