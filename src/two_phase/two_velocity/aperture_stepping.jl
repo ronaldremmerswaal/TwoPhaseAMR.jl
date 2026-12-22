@@ -44,8 +44,7 @@ function _shear_layer_prepare!(w, op, model)
     end
     _aperture_carrier!(w.carrier, op, centred)
     shear_layers!(
-        w.layer, op.s, w.assembly.Qt, model.interface, centred,
-        model.density, model.dynamic_viscosity
+        w.layer, op.s, model.interface, centred, model.density, model.dynamic_viscosity
     )
     return w.carrier, 0.0
 end
@@ -67,6 +66,33 @@ end
     length(old) == length(new) == 1 || return false
     return rowvals(M)[first(old)] == j == rowvals(N)[first(new)] &&
         nonzeros(M)[first(old)] == nonzeros(N)[first(new)]
+end
+
+# The inertia S = M - Q'mQ holds the velocity differences that a cell average
+# does not see. Energy-neutral transport lets such a difference grow like the
+# inverse root of its weight, without bound at a face that closes. A changing
+# weight must not accelerate anything: carry the differences unchanged. S
+# annihilates translations, hence this conserves momentum.
+function _carry_differences!(rhs, old, new, u)
+    stabilisation(op, x) = op.metric.M * x - op.s.Q' * (op.metric.mass .* (op.s.Q * x))
+    before = stabilisation(old, u)
+    # A newborn trace has no velocity yet: give it the one that S prefers.
+    N, x = new.metric.M, copy(u)
+    born = [j for j in new.s.wet if !(old.metric.M[j, j] > 0)]
+    if !isempty(born)
+        fill!(view(x, born), 0.0)
+        r = stabilisation(new, x)
+        for j in born
+            s = N[j, j]
+            for k in nzrange(new.s.Q, j)
+                s -= new.metric.mass[rowvals(new.s.Q)[k]] * nonzeros(new.s.Q)[k]^2
+            end
+            s > 1.0e-12 * N[j, j] && (x[j] = -r[j] / s)
+        end
+    end
+    @. rhs -= before / 2
+    rhs .+= stabilisation(new, x) ./ 2
+    return rhs
 end
 
 function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpoint = false, impulse = nothing)
@@ -101,6 +127,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpo
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
         A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs, midpoint)
         isnothing(impulse) || mul!(rhs, work.columns.mid', impulse, 1.0, 1.0)
+        midpoint && _carry_differences!(rhs, old, new, u)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
         reduced = resize!(work.rhs, length(slots))
@@ -117,7 +144,8 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpo
         end
     end
     if !isempty(new.shared)
-        mul!(v, new.lift, _aperture_inverse(work, new, new.lift' * (after.M * v)))
+        inertia = get(new, :inertia, after.M)
+        mul!(v, new.lift, _aperture_inverse(work, new, new.lift' * (inertia * v)))
     end
     return v
 end
@@ -195,8 +223,8 @@ function _shear_layer_step!(
     )
     phase.forward = !phase.forward
     flux = (state.advection.liquid_flux, state.advection.gas_flux)
-    impulse = shear_layer_impulse!(w.layer, old.s, w.assembly.Qt, flux, model.density, dt)
     op = _aperture_operator!(state)
+    impulse = shear_layer_impulse!(w.layer, old.s, op.s.V, flux, model.density, dt)
     v = _aperture_transport(old, op, state.advection, u, w.solvers, cycle_limit; midpoint = true, impulse)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
@@ -205,7 +233,10 @@ function _shear_layer_step!(
     end
     unresolved = workspace.unresolved_curvature_faces
     unresolved[] = 0
-    _aperture_viscous_step!(v, op, model, phase, dt, w.solvers, cycle_limit)
+    shear_layers!(w.layer, op.s, model.interface, v, model.density, model.dynamic_viscosity)
+    _slave_slivers!(v, op, w.layer, w.values, w.solvers)
+    _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, w.solvers, cycle_limit)
+    _slave_slivers!(v, op, w.layer, w.values, w.solvers)
     before = copy(v)
     _aperture_forces!(v, op, model, half, unresolved, w.solvers)
     _keep_slots!(w.previous, old, start)
@@ -214,6 +245,22 @@ function _shear_layer_step!(
     @. before = (w.values - before) / half
     _keep_slots!(w.acceleration, op, before)
     return stats
+end
+
+# A sliver has too little mass and too few data for a velocity of its own. Set
+# its difference with its partner to the one of the fitted layer, at constant
+# momentum of the pair.
+function _slave_slivers!(v, op, layer, profile, solvers)
+    isempty(op.slivers) && return v
+    layer_slots!(profile, layer, op.s)
+    force = zeros(length(v))
+    for (i, j, w) in op.slivers
+        difference = profile[i] - profile[j]
+        r = w * ((isfinite(difference) ? difference : 0.0) - (v[i] - v[j]))
+        force[i] += r
+        force[j] -= r
+    end
+    return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * force), 1.0, 1.0)
 end
 
 function _keep_slots!(destination, op, values)

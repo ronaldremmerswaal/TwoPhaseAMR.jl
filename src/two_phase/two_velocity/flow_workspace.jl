@@ -32,7 +32,7 @@ function _two_velocity_flow_workspace(
     solver = _two_velocity_projection_solver(
         model.pressure_projection, field, model.density,
     )
-    projection_workspace = _two_velocity_projection_workspace(solver)
+    projection_workspace = _two_velocity_projection_workspace(solver, model)
     return TwoVelocityFlowWorkspace(
         advection, momentum, old_velocity, convected,
         mixture_velocity, diffused_mixture, solver,
@@ -50,6 +50,7 @@ _two_velocity_projection_solver(projection::CMDGFMProjection, field, density) =
 _two_velocity_projection_solver(projection::MimeticProjection, field, density) =
     MimeticProjectionSolver(field; density)
 
+_two_velocity_projection_workspace(solver, model) = _two_velocity_projection_workspace(solver)
 _two_velocity_projection_workspace(solver::CMDGFMProjectionSolver) =
     CMDGFMProjectionWorkspace(solver)
 _two_velocity_projection_workspace(solver::MimeticProjectionSolver) =

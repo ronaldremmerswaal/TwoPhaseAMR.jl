@@ -71,12 +71,14 @@ mutable struct ShearLayerWorkspace
     stamp::Matrix{Int}
     total::Vector{Float64}          # weight sum per slot
     data::NTuple{2, _LayerData}
+    gather::SparseMatrixCSC{Float64, Int}   # reconstruction Q by cell row
+    index::Vector{Int}
     velocity::Vector{Float64}       # Q u
     impulse::Vector{Float64}        # cell-phase momentum of the correction fluxes
 end
 ShearLayerWorkspace() = ShearLayerWorkspace(
     ShearLayerFit[], ShearLayerTrace[], (Int[], Int[]), zeros(Int, 0, 0), Float64[],
-    (_LayerData(), _LayerData()), Float64[], Float64[]
+    (_LayerData(), _LayerData()), spzeros(0, 0), Int[], Float64[], Float64[]
 )
 
 # ---------------------------------------------------------------- profile
@@ -381,18 +383,40 @@ end
 
 # ---------------------------------------------------------------- all layers
 
+# Vector area of the interface in cut cell `c`, from liquid to gas: the surface of
+# the gas in a cell is closed. The chords of neighbouring cells need not meet; the
+# areas of the faces add up over cells.
+function _layer_area(s, c)
+    t, n = s.topology, length(s.mesh.faces)
+    area = (0.0, 0.0)
+    for q in 1:4, f in (t.sides[q, c], t.second[q, c])
+        f > 0 || continue
+        side = t.face_cells[1, f] == c ? 1.0 : -1.0
+        wet = s.apertures[n + f]
+        if insorted(f, s.grid)
+            # The interface lies on the face: gas if the liquid is on the other side.
+            i, j = t.face_cells[1, f], t.face_cells[2, f]
+            wet = (s.V[i, 1] > 0 ? j : i) == c ? 1.0 : 0.0
+        end
+        flux = side * wet * t.area[f]
+        area = s.mesh.faces[f].axis == 1 ? (area[1] + flux, area[2]) : (area[1], area[2] + flux)
+    end
+    return area
+end
+
 """
-    shear_layers!(work, s, Qt, field, u, density, viscosity) -> work
+    shear_layers!(work, s, field, u, density, viscosity) -> work
 
 Fit the layer of every interface segment to the phase velocities `u` on the face
-slots of the wet geometry `s` (`Qt`: its reconstruction by cell row). `work.fits`
+slots of the wet geometry `s`. `work.fits`
 holds the layers, `work.traces` the wet face segments near them with normalised
 weights: a quantity of face slot `i` is the sum over its traces of
 `weight * value(fits[fit], za, zb)`. The weights fall to zero 2.5 cells from the
 interface. Without shear, viscosity or enough cells there is no layer.
 """
-function shear_layers!(work::ShearLayerWorkspace, s, Qt, field, u, density, viscosity)
+function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosity)
     empty!(work.fits); empty!(work.traces)
+    Qt = work.gather = _cmdgfm_transpose!(work.gather, s.Q, work.index)
     all(>(0), viscosity) || return work
     n, nc = length(s.mesh.faces), size(s.V, 1)
     size(work.stamp, 1) == nc || (work.stamp = zeros(Int, nc, 2))
@@ -422,12 +446,14 @@ function shear_layers!(work::ShearLayerWorkspace, s, Qt, field, u, density, visc
         s.V[c, 1] > 0 && s.V[c, 2] > 0 || continue
         ref = _layer_cell_ref(s.mesh, c)
         _, _, chord = _cell_phase_geometry(field, ref)
-        len = hypot(chord...)
-        len > 0 || continue
+        hypot(chord...) > 0 || continue
         (x, y), normal = WetProjection.contact_chord(field, ref)
         h = s.topology.spacing[c]
+        area = _layer_area(s, c)
+        len = area[1] * normal[1] + area[2] * normal[2]
+        len > 1.0e-6h || continue
         center = cellcenter(s.mesh, ref.block, ref.i, ref.j)
-        segment!((center[1] + h * x, center[2] + h * y), normal, h * len, (c, c))
+        segment!((center[1] + h * x, center[2] + h * y), normal, len, (c, c))
     end
     for f in s.grid
         face = s.mesh.faces[f]
@@ -479,6 +505,23 @@ function _layer_traces!(work, s, fit, k, id, h)
     return
 end
 
+"Velocity of the layers on the wet face slots, `NaN` where there is none."
+function layer_slots!(values, work::ShearLayerWorkspace, s)
+    n = length(s.mesh.faces)
+    fill!(resize!(values, 2n), 0.0)
+    total = fill!(resize!(work.total, 2n), 0.0)
+    for trace in work.traces
+        fit, p = work.fits[trace.fit], cld(trace.slot, n)
+        values[trace.slot] += trace.weight * layer_mean(fit, p, trace.za, trace.zb) *
+            layer_tangent(fit)[s.mesh.faces[mod1(trace.slot, n)].axis]
+        total[trace.slot] += trace.weight
+    end
+    for i in eachindex(values)
+        values[i] = total[i] > 0 ? values[i] / total[i] : NaN
+    end
+    return values
+end
+
 "Cell velocity of phase `p` that the reconstruction gives for the layer of `fit`, relative to the interface velocity."
 function layer_cell(s, Qt, fit::ShearLayerFit, c, p)
     n = length(s.mesh.faces)
@@ -496,19 +539,22 @@ function layer_cell(s, Qt, fit::ShearLayerFit, c, p)
 end
 
 """
-    shear_layer_impulse!(work, s, Qt, flux, density, dt) -> impulse
+    shear_layer_impulse!(work, s, volume, flux, density, dt) -> impulse
 
 Momentum that the unresolved layers add to the central transport of the phase
 cells during `dt` (rows as `s.Q`). `flux[p]` are the phase volumes that cross the
-faces. Through a wet segment S with face normal n_f the exact momentum is
+faces, `volume` the phase volumes of the cells at the end of the step. Through a
+wet segment S with face normal n_f the exact momentum is
 
   rho int_S u (u . n_f) = rho (Phi <u>_S + |S| (t . n_f) var_S(u) t),
 
 while central transport carries Phi (u_i + u_j) / 2. With the residual of the fit
 averaged centrally, the difference is a flux of the layer alone. It is
-conservative, Galilean invariant and zero without shear.
+conservative, Galilean invariant and zero without shear. The upwind part of the
+transport between unequal parts likewise acts on the residual only.
 """
-function shear_layer_impulse!(work::ShearLayerWorkspace, s, Qt, flux, density, dt)
+function shear_layer_impulse!(work::ShearLayerWorkspace, s, volume, flux, density, dt)
+    Qt = work.gather
     impulse = fill!(resize!(work.impulse, size(s.Q, 1)), 0.0)
     n = length(s.mesh.faces)
     for trace in work.traces
@@ -517,12 +563,15 @@ function shear_layer_impulse!(work::ShearLayerWorkspace, s, Qt, flux, density, d
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
         tangent = layer_tangent(fit)
         F = flux[p][f] * density[p]
+        c = abs(F) / 2 * WetTransport.upwind_share(s.V[i, p] + volume[i, p], s.V[j, p] + volume[j, p])
         mean = layer_excess(fit, p, trace.za, trace.zb)
         a, b = layer_cell(s, Qt, fit, i, p), layer_cell(s, Qt, fit, j, p)
         stress = dt * density[p] * s.apertures[trace.slot] * s.topology.area[f] *
             tangent[s.mesh.faces[f].axis] * layer_variance(fit, p, trace.za, trace.zb)
         for e in 1:2
-            m = trace.weight * (F * (mean * tangent[e] - (a[e] + b[e]) / 2) + stress * tangent[e])
+            m = trace.weight * (
+                F * (mean * tangent[e] - (a[e] + b[e]) / 2) + stress * tangent[e] + c * (b[e] - a[e])
+            )
             impulse[_aperture_row(i, p, e)] -= m
             impulse[_aperture_row(j, p, e)] += m
         end
