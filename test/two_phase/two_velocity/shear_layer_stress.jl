@@ -65,18 +65,21 @@ end
 end
 
 # Uniform flow has no stress on any cut, whatever layers the fits see: drops and stripes
-# in general position, on grid lines, with the smallest wave, and on a refined mesh.
+# in general position, on grid lines, with the smallest wave, and on a refined mesh. The
+# segments of the layers add up to the whole interface, also where the smallest wave
+# crosses the grid line 0.05 cells from a cell edge: the last sliver is then below the
+# floor of the volume fraction.
 @testset "No stress in uniform flow" begin
     rng = MersenneTwister(2)
     drop(x0, y0, r) = (x, y) -> hypot(x - x0, y - y0) - r
     stripe(p, q, offset, wave) = (x, y) ->
-        (0.25 - abs(mod(q * y - p * x - offset / 16 + wave / 16 * cospi(2x), 1.0) - 0.5)) / hypot(p, q)
-    levels = Any[drop(0.4 + 0.2rand(rng), 0.4 + 0.2rand(rng), 0.15 + 0.2rand(rng)) for _ in 1:20]
-    push!(levels, drop(0.5, 0.5, 0.25), drop(0.5, 0.5, 0.23))
+        (0.25 - abs(mod(q * y - p * x - offset / 16 + wave / 16 * cospi(2x + 0.006), 1.0) - 0.5)) / hypot(p, q)
+    levels = Tuple{Any, Float64}[(drop(0.4 + 0.2rand(rng), 0.4 + 0.2rand(rng), 0.15 + 0.2rand(rng)), NaN) for _ in 1:20]
+    push!(levels, (drop(0.5, 0.5, 0.25), NaN), (drop(0.5, 0.5, 0.23), NaN))
     for (p, q) in ((0, 1), (1, 1), (1, 2), (3, 1)), offset in (0.0, 0.5, rand(rng)), wave in (0.0, 1.0e-6, 0.3)
-        push!(levels, stripe(p, q, offset, wave))
+        push!(levels, (stripe(p, q, offset, wave), wave < 0.1 ? 2hypot(p, q) : NaN))
     end
-    for (k, level) in pairs(levels)
+    for (k, (level, interface)) in pairs(levels)
         refined = k % 4 == 0
         mesh = BlockTreeMesh(;
             base_mesh = (16, 16), block_size = (8, 8), max_level = refined ? 1 : 0, periodic = (true, true),
@@ -90,6 +93,7 @@ end
         slots, n = v.op.slots, length(mesh.faces)
         u = v.op.lift * randn(rng, length(slots))
         fit!(v, u)
+        isnan(interface) || @test sum(f -> f.length, v.layer.fits) ≈ interface rtol = 1.0e-4
         TP._shear_layer_viscous_step!(copy(u), v.op, v.model, v.phase, 0.01, v.layer, 1000)
         K(x) = TP._layer_stress_add!(zeros(length(x)), v.layer.stress, v.phase.diffusion, x, 1.0)
         scale = norm(K(u[slots]), Inf)

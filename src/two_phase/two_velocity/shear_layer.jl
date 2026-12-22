@@ -1,8 +1,8 @@
 # Shear layers on the interface that the mesh does not resolve.
 #
-# Every interface segment (the chord of a cut cell, or a grid face between pure
-# liquid and pure gas) carries one two-fluid Rayleigh layer. With z the distance
-# into the phase,
+# Every interface segment (the chord of a cut cell, or the wet part of a grid face at
+# which a phase ends) carries one two-fluid Rayleigh layer. With z the distance into
+# the phase,
 #
 #   u_l(z) = uI - T D_l / mu_l erf(z / D_l),   u_g(z) = uI + T D_g / mu_g erf(z / D_g)
 #
@@ -459,13 +459,24 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
         center = cellcenter(s.mesh, ref.block, ref.i, ref.j)
         segment!((center[1] + h * x, center[2] + h * y), normal, len, (c, c))
     end
-    for f in s.grid
-        face = s.mesh.faces[f]
+    # Where a phase ends at a face, the interface lies on the wet part of that face: on
+    # all of it between pure cells, on a part next to a sliver below the floor of the
+    # volume fraction. Without that part the interface would lose length, and the layer
+    # traction with it, however small the wave that crosses the grid line.
+    for slot in s.wet
+        f, p = mod1(slot, n), cld(slot, n)
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-        up = s.V[i, 1] > 0
+        (s.V[i, p] > 0) == (s.V[j, p] > 0) && continue
+        whole = insorted(f, s.grid)
+        whole && p == 2 && continue     # the liquid slot has added this face
+        h = s.topology.area[f]
+        len = whole ? h : s.apertures[slot] * h
+        len > 1.0e-6h || continue
+        face = s.mesh.faces[f]
+        up = (s.V[i, p] > 0) == (p == 1)
         side = up ? 1.0 : -1.0
         normal = face.axis == 1 ? (side, 0.0) : (0.0, side)
-        segment!(face.center, normal, s.topology.area[f], up ? (i, j) : (j, i))
+        segment!(face.center, normal, len, up ? (i, j) : (j, i))
     end
     for (k, trace) in pairs(work.traces)
         w = trace.weight / work.total[trace.slot]
