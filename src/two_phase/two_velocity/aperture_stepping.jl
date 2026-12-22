@@ -22,31 +22,14 @@ function _aperture_prepare!(velocity, state, op, model)
         u = _aperture_project(w.solvers, op, u, 1.0, sqrt(eps()), 500).u
     end
     w.start = u
-    model.interphase_drag isa ShearLayer && return _shear_layer_prepare!(w, op, model)
     _aperture_carrier!(w.carrier, op, u)
+    if model.interphase_drag isa ShearLayer
+        shear_layers!(w.layer, op.s, model.interface, u, model.density, model.dynamic_viscosity)
+        return w.carrier, 0.0
+    end
     rate = isnothing(w.circulation) ? 0.0 :
         _subtract_slip_curl!(w.circulation, w.carrier, op, state.projection_solver.interface, u)
     return w.carrier, rate
-end
-
-# The carrier and the shear layers of a second-order step belong to the middle
-# of the step. Extrapolate the traces that existed one step ago and project them
-# on the present apertures, which the interface transport keeps for the whole step.
-function _shear_layer_prepare!(w, op, model)
-    u = w.start = copy(w.start)
-    centred = u
-    if length(w.previous) == length(u)
-        centred = copy(u)
-        for i in op.s.wet
-            isfinite(w.previous[i]) && (centred[i] += (u[i] - w.previous[i]) / 2)
-        end
-        centred = _aperture_project(w.solvers, op, centred, 1.0, sqrt(eps()), 500).u
-    end
-    _aperture_carrier!(w.carrier, op, centred)
-    shear_layers!(
-        w.layer, op.s, model.interface, centred, model.density, model.dynamic_viscosity
-    )
-    return w.carrier, 0.0
 end
 
 function _timestep_bound(
@@ -68,34 +51,9 @@ end
         nonzeros(M)[first(old)] == nonzeros(N)[first(new)]
 end
 
-# The inertia S = M - Q'mQ holds the velocity differences that a cell average
-# does not see. Energy-neutral transport lets such a difference grow like the
-# inverse root of its weight, without bound at a face that closes. A changing
-# weight must not accelerate anything: carry the differences unchanged. S
-# annihilates translations, hence this conserves momentum.
-function _carry_differences!(rhs, old, new, u)
-    stabilisation(op, x) = op.metric.M * x - op.s.Q' * (op.metric.mass .* (op.s.Q * x))
-    before = stabilisation(old, u)
-    # A newborn trace has no velocity yet: give it the one that S prefers.
-    N, x = new.metric.M, copy(u)
-    born = [j for j in new.s.wet if !(old.metric.M[j, j] > 0)]
-    if !isempty(born)
-        fill!(view(x, born), 0.0)
-        r = stabilisation(new, x)
-        for j in born
-            s = N[j, j]
-            for k in nzrange(new.s.Q, j)
-                s -= new.metric.mass[rowvals(new.s.Q)[k]] * nonzeros(new.s.Q)[k]^2
-            end
-            s > 1.0e-12 * N[j, j] && (x[j] = -r[j] / s)
-        end
-    end
-    @. rhs -= before / 2
-    rhs .+= stabilisation(new, x) ./ 2
-    return rhs
-end
-
-function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpoint = false, impulse = nothing)
+# `impulse` is the momentum that shear layers add to the cells; their inertia has no
+# ties, and the slaving of the slivers merges the copies of a normal.
+function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; impulse = nothing)
     before, after = old.metric, new.metric
     flux = (wy.liquid_flux, wy.gas_flux)
     # Identifying normals is not the disappearance of a phase. Keep both
@@ -125,9 +83,8 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpo
             (old.s.apertures[j] > 0 || new.s.apertures[j] > 0) && push!(slots, j)
         end
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
-        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs, midpoint)
+        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs)
         isnothing(impulse) || mul!(rhs, work.columns.mid', impulse, 1.0, 1.0)
-        midpoint && _carry_differences!(rhs, old, new, u)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
         reduced = resize!(work.rhs, length(slots))
@@ -141,17 +98,15 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpo
             # is decided afterwards, by its partner: the rounding error of the
             # momentum of a full cell is small enough.
             nf, speed = length(new.s.mesh.faces), norm(u, Inf)
-            negligible = midpoint ?
-                [new.s.density[cld(j, nf)] * new.s.topology.area[mod1(j, nf)]^2 * speed for j in slots] :
-                nothing
+            negligible = isnothing(impulse) ? nothing :
+                [new.s.density[cld(j, nf)] * new.s.topology.area[mod1(j, nf)]^2 * speed for j in slots]
             x, _ = _wet_krylov!(work, A, reduced, _WetBlock(work, A, band, factor), false, limit, negligible)
             for (i, j) in pairs(slots)
                 v[j] = x[i]
             end
         end
     end
-    # A second-order step does this together with the slaving of the slivers.
-    if !isempty(new.shared) && !midpoint
+    if !isempty(new.shared) && isnothing(impulse)
         mul!(v, new.lift, _aperture_inverse(work, new, new.lift' * (after.M * v)))
     end
     return v
@@ -180,11 +135,9 @@ function _aperture_step!(
     phase = workspace.two_phase
     w = state.projection_workspace
     geometry_prepared || _check_transport_timestep(velocity, typeof(dt), solver, workspace, dt, model)
-    model.interphase_drag isa ShearLayer && return _shear_layer_step!(
-        velocity, pressure, workspace, state, model, dt, time, force, tolerance, cycle_limit
-    )
     old = w.op
-    circulation = w.circulation
+    layered = model.interphase_drag isa ShearLayer
+    circulation = layered ? nothing : w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
     _advect_transport_substep!(
         model.interface, w.carrier, dt, state.advection;
@@ -193,83 +146,31 @@ function _aperture_step!(
     isnothing(circulation) || _restore_slip_curl!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward
     op = _aperture_operator!(state)
-    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit)
-    if !isnothing(force)
-        _aperture_scatter!(state.convected, op, v)
-        _body_force_substep!(state.convected, dt, time + dt / 2, force)
-        _aperture_gather!(v, op, state.convected)
-    end
-    _aperture_sources!(v, op, model, phase, dt, workspace.unresolved_curvature_faces, w.solvers, cycle_limit)
-    enforce_no_permeation!(velocity)
-    return _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, dt, tolerance, cycle_limit)
-end
-
-# Kick, transport, kick. The acceleration of the last force step (capillarity,
-# gravity and pressure on the present geometry) acts for the first half of the
-# step before the transport; the same forces on the new geometry supply the
-# second half. Adding all of it after the transport would lose the advection of
-# half the impulse, a first-order damping of interface waves.
-function _shear_layer_step!(
-        velocity, pressure, workspace, state, model, dt, time, force, tolerance, cycle_limit
-    )
-    phase = workspace.two_phase
-    w = state.projection_workspace
-    old = w.op
-    start = w.start
-    kick = length(w.acceleration) == length(start)
-    u = copy(start)
-    if kick
-        for i in old.s.wet
-            isfinite(w.acceleration[i]) && (u[i] += dt / 2 * w.acceleration[i])
-        end
-    end
-    half = kick ? dt / 2 : dt
-    _advect_transport_substep!(
-        model.interface, w.carrier, dt, state.advection;
-        scalars = model.scalars, sweep_order = phase.forward ? (1, 2) : (2, 1)
-    )
-    phase.forward = !phase.forward
-    flux = (state.advection.liquid_flux, state.advection.gas_flux)
-    op = _aperture_operator!(state)
-    impulse = shear_layer_impulse!(w.layer, old.s, flux, model.density, dt)
-    v = _aperture_transport(old, op, state.advection, u, w.solvers, cycle_limit; midpoint = true, impulse)
+    impulse = layered ? shear_layer_impulse!(
+            w.layer, old.s, (state.advection.liquid_flux, state.advection.gas_flux), model.density, dt
+        ) : nothing
+    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit; impulse)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
         _body_force_substep!(state.convected, dt, time + dt / 2, force)
         _aperture_gather!(v, op, state.convected)
     end
     unresolved = workspace.unresolved_curvature_faces
+    layered ? _shear_layer_sources!(v, op, model, phase, dt, unresolved, w, cycle_limit) :
+        _aperture_sources!(v, op, model, phase, dt, unresolved, w.solvers, cycle_limit)
+    enforce_no_permeation!(velocity)
+    return _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, dt, tolerance, cycle_limit)
+end
+
+# Stress of the layers of the new interface, then the forces. Transport and stress
+# leave the velocity of a sliver to its partner.
+function _shear_layer_sources!(v, op, model, phase, dt, unresolved, w, limit)
     unresolved[] = 0
     shear_layers!(w.layer, op.s, model.interface, v, model.density, model.dynamic_viscosity)
     _slave_slivers!(v, op, w.layer, w.solvers)
-    _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, cycle_limit)
+    _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, limit)
     _slave_slivers!(v, op, w.layer, w.solvers)
-    before = copy(v)
-    _aperture_forces!(v, op, model, half, unresolved, w.solvers)
-    _keep_slots!(w.previous, old, start)
-    enforce_no_permeation!(velocity)
-    stats = _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, half, tolerance, cycle_limit)
-    @. before = (w.values - before) / half
-    _average_pressure!(before, pressure, w, op, half)
-    _keep_slots!(w.acceleration, op, before)
-    return stats
-end
-
-# The projection finds the pressure impulse that the first half of the step
-# lacked: its pressure is too high by as much as the one before was too low, and
-# this alternation has no damping. Keep the mean over the whole step, for the
-# output and for the first half of the next step.
-function _average_pressure!(acceleration, pressure, w, op, dt)
-    half = w.solvers.pressure.multiplier
-    if length(w.pressure) == length(half)
-        surplus = @. (half / dt - w.pressure) / 2
-        w.pressure .+= surplus
-        _copy_projection_cell_solution!(pressure, enumerate(w.pressure))
-        mul!(acceleration, op.lift, _aperture_inverse(w.solvers, op, op.D' * surplus), -1.0, 1.0)
-    else
-        w.pressure = half ./ dt
-    end
-    return acceleration
+    return _aperture_forces!(v, op, model, dt, unresolved, w.solvers)
 end
 
 # Give the momentum of `v` to the independent unknowns: one velocity for the two
@@ -285,12 +186,4 @@ function _slave_slivers!(v, op, layer, solvers)
         momentum[j] -= w * difference[k]
     end
     return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * momentum))
-end
-
-function _keep_slots!(destination, op, values)
-    fill!(resize!(destination, length(values)), NaN)
-    for i in op.s.wet
-        destination[i] = values[i]
-    end
-    return destination
 end
