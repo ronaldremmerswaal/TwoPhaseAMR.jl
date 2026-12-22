@@ -507,27 +507,24 @@ function _layer_traces!(work, s, fit, k, id, h)
 end
 
 """
-Velocity of the layers on every sliver relative to the mean of its partners, zero
-without a layer. Every fit gives the difference of its own profile, in which a
-uniform velocity cancels.
+Velocity difference of the layers between slot `i` and its partner `j` for each
+pair `(i, j, stiffness)`, zero without a layer. Every fit gives the difference of
+its own profile, in which a uniform velocity cancels.
 """
-function layer_differences!(values, work::ShearLayerWorkspace, s, slivers)
+function layer_differences!(values, work::ShearLayerWorkspace, s, pairs)
     n = length(s.mesh.faces)
     index = fill!(resize!(work.index, 2n), 0)
-    for (k, sliver) in pairs(slivers)
-        index[sliver.slot] = k
+    for (k, (i, _, _)) in enumerate(pairs)
+        index[i] = k
     end
-    fill!(resize!(values, length(slivers)), 0.0)
-    total = fill!(resize!(work.total, length(slivers)), 0.0)
+    fill!(resize!(values, length(pairs)), 0.0)
+    total = fill!(resize!(work.total, length(pairs)), 0.0)
     for trace in work.traces
         k = index[trace.slot]
         k > 0 || continue
         fit, p = work.fits[trace.fit], cld(trace.slot, n)
-        difference = layer_excess(fit, p, trace.za, trace.zb)
-        for (j, share) in zip(slivers[k].partners, slivers[k].shares)
-            j > 0 && (difference -= share * layer_excess(fit, p, layer_range(s, fit, j)...))
-        end
-        values[k] += trace.weight * difference * layer_tangent(fit)[s.mesh.faces[mod1(trace.slot, n)].axis]
+        values[k] += trace.weight * layer_tangent(fit)[s.mesh.faces[mod1(trace.slot, n)].axis] *
+            (layer_excess(fit, p, trace.za, trace.zb) - layer_excess(fit, p, layer_range(s, fit, pairs[k][2])...))
         total[k] += trace.weight
     end
     for k in eachindex(values)
@@ -553,21 +550,19 @@ function layer_cell(s, Qt, fit::ShearLayerFit, c, p)
 end
 
 """
-    shear_layer_impulse!(work, s, volume, flux, density, dt) -> impulse
+    shear_layer_impulse!(work, s, flux, density, dt) -> impulse
 
 Momentum that the unresolved layers add to the central transport of the phase
 cells during `dt` (rows as `s.Q`). `flux[p]` are the phase volumes that cross the
-faces, `volume` the phase volumes of the cells at the end of the step. Through a
-wet segment S with face normal n_f the exact momentum is
+faces. Through a wet segment S with face normal n_f the exact momentum is
 
   rho int_S u (u . n_f) = rho (Phi <u>_S + |S| (t . n_f) var_S(u) t),
 
 while central transport carries Phi (u_i + u_j) / 2. With the residual of the fit
 averaged centrally, the difference is a flux of the layer alone. It is
-conservative, Galilean invariant and zero without shear. The upwind part of the
-transport between unequal parts likewise acts on the residual only.
+conservative, Galilean invariant and zero without shear.
 """
-function shear_layer_impulse!(work::ShearLayerWorkspace, s, volume, flux, density, dt)
+function shear_layer_impulse!(work::ShearLayerWorkspace, s, flux, density, dt)
     Qt = work.gather
     impulse = fill!(resize!(work.impulse, size(s.Q, 1)), 0.0)
     n = length(s.mesh.faces)
@@ -577,15 +572,12 @@ function shear_layer_impulse!(work::ShearLayerWorkspace, s, volume, flux, densit
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
         tangent = layer_tangent(fit)
         F = flux[p][f] * density[p]
-        c = abs(F) / 2 * WetTransport.upwind_share(s.V[i, p] + volume[i, p], s.V[j, p] + volume[j, p])
         mean = layer_excess(fit, p, trace.za, trace.zb)
         a, b = layer_cell(s, Qt, fit, i, p), layer_cell(s, Qt, fit, j, p)
         stress = dt * density[p] * s.apertures[trace.slot] * s.topology.area[f] *
             tangent[s.mesh.faces[f].axis] * layer_variance(fit, p, trace.za, trace.zb)
         for e in 1:2
-            m = trace.weight * (
-                F * (mean * tangent[e] - (a[e] + b[e]) / 2) + stress * tangent[e] + c * (b[e] - a[e])
-            )
+            m = trace.weight * (F * (mean * tangent[e] - (a[e] + b[e]) / 2) + stress * tangent[e])
             impulse[_aperture_row(i, p, e)] -= m
             impulse[_aperture_row(j, p, e)] += m
         end

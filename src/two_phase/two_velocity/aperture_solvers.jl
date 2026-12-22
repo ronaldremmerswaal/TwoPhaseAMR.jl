@@ -39,11 +39,10 @@ end
 # restriction. Flux has no auxiliary T modes. The two skew terms are applied
 # as column updates in the same fixed liquid/gas order as the inertia. With
 # `midpoint`, every trace with inertia at both ends of the step is transported
-# with the mean of its two values; only births and deaths use the terminal one,
-# and parts of very different volume exchange momentum upwind.
+# with the mean of its two values; only births and deaths use the terminal one.
 function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs, midpoint = false)
     p, q = old.metric, new.metric
-    K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w; upwind = midpoint)
+    K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w)
     w.mid_t = _cmdgfm_transpose!(w.mid_t, mid, w.cursors)
     w.change_t = _cmdgfm_transpose!(w.change_t, change, w.cursors)
     n = length(slots)

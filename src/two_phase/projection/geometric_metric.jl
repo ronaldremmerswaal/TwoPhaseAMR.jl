@@ -251,7 +251,7 @@ function assemble(field; density = (1.0, 0.001), mode = :polygon)
     A = lift' * M * lift
     @assert isposdef(Symmetric(A))
     return (;
-        s = full, metric, lift, slots, shared = s.grid, M = A, D, carrier, J, multipliers, mode,
+        s = full, metric, inertia = metric.M, lift, slots, shared = s.grid, M = A, D, carrier, J, multipliers, mode,
         polygons, virtual, reasons = geom.reasons,
     )
 end

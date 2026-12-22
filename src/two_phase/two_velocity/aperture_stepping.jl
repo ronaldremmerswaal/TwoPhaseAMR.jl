@@ -231,7 +231,7 @@ function _shear_layer_step!(
     phase.forward = !phase.forward
     flux = (state.advection.liquid_flux, state.advection.gas_flux)
     op = _aperture_operator!(state)
-    impulse = shear_layer_impulse!(w.layer, old.s, op.s.V, flux, model.density, dt)
+    impulse = shear_layer_impulse!(w.layer, old.s, flux, model.density, dt)
     v = _aperture_transport(old, op, state.advection, u, w.solvers, cycle_limit; midpoint = true, impulse)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
@@ -274,17 +274,15 @@ end
 
 # Give the momentum of `v` to the independent unknowns: one velocity for the two
 # copies of a normal on a grid-line interface, and slivers that differ from their
-# partners like the fitted layer. A sliver has too little mass and too few data for
+# partner like the fitted layer. A sliver has too little mass and too few data for
 # a velocity of its own.
 function _slave_slivers!(v, op, layer, solvers)
     isempty(op.slivers) && isempty(op.shared) && return v
     difference = layer_differences!(Float64[], layer, op.s, op.slivers)
     momentum = op.metric.M * v
-    for (sliver, d) in zip(op.slivers, difference)
-        momentum[sliver.slot] += sliver.stiffness * d
-        for (j, share) in zip(sliver.partners, sliver.shares)
-            j > 0 && (momentum[j] -= sliver.stiffness * share * d)
-        end
+    for (k, (i, j, w)) in pairs(op.slivers)
+        momentum[i] += w * difference[k]
+        momentum[j] -= w * difference[k]
     end
     return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * momentum))
 end

@@ -185,7 +185,7 @@ end
 function _aperture_solve!(velocity, pressure, s, w, op, predictor, dt, tolerance, limit)
     result = _aperture_project(w.solvers, op, predictor, dt, tolerance, limit)
     _copy_projection_cell_solution!(pressure, enumerate(result.p ./ dt))
-    M = get(op, :inertia, op.metric.M)
+    M = op.inertia
     before = M * predictor
     energy = dot(predictor, before)
     change = result.u - predictor
