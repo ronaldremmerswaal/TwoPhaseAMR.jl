@@ -451,29 +451,40 @@ end
 end
 
 """
-Slots and weights of the mixture velocity on face `f`: the mean of the two phases, and
-next to the interface what the velocities of the cells add to the face means in their
-place. This vanishes where the phases move together. But the momentum of the scheme sits
-in these cells (the inertia is not diagonal there), and only with it does a uniform force
-accelerate all slots alike.
+Slots and weights of the mass-weighted mixture velocity on face `f`. Next to the
+interface the momentum of the scheme sits in the cells (the inertia is not diagonal
+there), and a uniform force accelerates all slots alike only if the mixture averages the
+velocities of the cells. That smooths the velocity along the axis; the same average of
+the face means is replaced by the face mean itself, which leaves the sum of the force.
 """
 function _mixture!(terms, w, s, Qt, f)
     n, axis = length(s.mesh.faces), s.mesh.faces[f].axis
     empty!(terms)
-    _face_mean!(terms, s, f, 1.0)
-    w.trace[f] > 0 && return terms
-    i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-    total = sum(p -> s.density[p] * (s.V[i, p] + s.V[j, p]), 1:2)
-    for c in (i, j), p in 1:2
-        mass = s.density[p] * s.V[c, p] / total
-        (w.pure[c] || iszero(mass)) && continue
-        for (q, share) in _cell_rows(w, c, p, axis), k in nzrange(Qt, q)
-            slot, x = rowvals(Qt)[k], mass * share * nonzeros(Qt)[k]
-            iszero(x) && continue
-            push!(terms, (slot, x))
-            g = mod1(slot, n)
-            s.mesh.faces[g].axis == axis && _face_mean!(terms, s, g, -x)
+    total = 0.0
+    for e in 1:2
+        c, before = s.topology.face_cells[e, f], total
+        for p in 1:2
+            mass, i, first = s.density[p] * s.V[c, p], f + (p - 1) * n, length(terms)
+            mass > 0 || continue
+            if w.pure[c]
+                s.apertures[i] > 0 && push!(terms, (i, mass))
+            else
+                for (q, share) in _cell_rows(w, c, p, axis), k in nzrange(Qt, q)
+                    push!(terms, (rowvals(Qt)[k], mass * share * nonzeros(Qt)[k]))
+                end
+            end
+            length(terms) > first && (total += mass)
         end
+        low, high = axis == 1 ? (4, 2) : (1, 3)
+        g = s.topology.sides[low, c], s.topology.sides[high, c]
+        if !w.pure[c] && all(>(0), g)
+            _face_mean!(terms, s, f, total - before)
+            _face_mean!(terms, s, g[1], (before - total) / 2)
+            _face_mean!(terms, s, g[2], (before - total) / 2)
+        end
+    end
+    for k in eachindex(terms)
+        terms[k] = (terms[k][1], terms[k][2] / total)
     end
     return terms
 end
@@ -746,20 +757,28 @@ function _layer_solve!(x, A, B, b, stats, tolerance, limit)
     return x
 end
 
-"Viscous step (implicit midpoint rule) for the velocity `u` with the layers fitted to it on the geometry of `op`."
+"Viscous step for the velocity `u` with the layers fitted to it on the geometry of `op`."
 function _shear_layer_viscous_step!(u, op, model, phase, dt, layer, limit)
     diffusion = _update_dynamic_viscosity!(phase.diffusion, model.interface, model.dynamic_viscosity)
     nc = size(op.s.V, 1)
     size(layer.stress.range, 1) == nc || (layer.stress = LayerStress(nc))
     w = _layer_stress!(layer.stress, op, model, diffusion, layer, dt)
-    A = _LayerViscous(op.M, w, diffusion, dt / 2)
+    # Two stages with one matrix: second order like the midpoint rule, but thin parts
+    # relax to their neighbours in much less than a step and must not ring (L-stable).
+    g = 1 - 1 / sqrt(2)
+    A = _LayerViscous(op.M, w, diffusion, g * dt)
+    B = _layer_block(A)
     stats = phase.diffusion_solver.stats
     stats.method = :cg
     stats.preconditioner = :block_jacobi
     stats.cycles = 0
     x = u[op.slots]
-    rhs, change = map(v -> resize!(v, length(x)), w.vectors[5:6])
-    _layer_stress_add!(fill!(rhs, 0.0), w, diffusion, x, -dt)
-    x .+= _layer_solve!(change, A, _layer_block(A), rhs, stats, 1.0e-12, limit)
+    first_stage, second_stage, rhs = map(v -> resize!(v, length(x)), w.vectors[5:7])
+    _layer_stress_add!(fill!(rhs, 0.0), w, diffusion, x, -1.0)
+    _layer_solve!(first_stage, A, B, rhs, stats, 1.0e-12, limit)
+    @. second_stage = x + (1 - g) * dt * first_stage
+    _layer_stress_add!(fill!(rhs, 0.0), w, diffusion, second_stage, -1.0)
+    _layer_solve!(second_stage, A, B, rhs, stats, 1.0e-12, limit)
+    @. x += dt * ((1 - g) * first_stage + g * second_stage)
     return mul!(u, op.lift, x)
 end
