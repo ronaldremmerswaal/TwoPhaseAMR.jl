@@ -143,9 +143,9 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpo
             end
         end
     end
-    if !isempty(new.shared)
-        inertia = get(new, :inertia, after.M)
-        mul!(v, new.lift, _aperture_inverse(work, new, new.lift' * (inertia * v)))
+    # A second-order step does this together with the slaving of the slivers.
+    if !isempty(new.shared) && !midpoint
+        mul!(v, new.lift, _aperture_inverse(work, new, new.lift' * (after.M * v)))
     end
     return v
 end
@@ -243,24 +243,43 @@ function _shear_layer_step!(
     enforce_no_permeation!(velocity)
     stats = _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, half, tolerance, cycle_limit)
     @. before = (w.values - before) / half
+    _average_pressure!(before, pressure, w, op, half)
     _keep_slots!(w.acceleration, op, before)
     return stats
 end
 
-# A sliver has too little mass and too few data for a velocity of its own. Set
-# its difference with its partner to the one of the fitted layer, at constant
-# momentum of the pair.
+# The projection finds the pressure impulse that the first half of the step
+# lacked: its pressure is too high by as much as the one before was too low, and
+# this alternation has no damping. Keep the mean over the whole step, for the
+# output and for the first half of the next step.
+function _average_pressure!(acceleration, pressure, w, op, dt)
+    half = w.solvers.pressure.multiplier
+    if length(w.pressure) == length(half)
+        surplus = @. (half / dt - w.pressure) / 2
+        w.pressure .+= surplus
+        _copy_projection_cell_solution!(pressure, enumerate(w.pressure))
+        mul!(acceleration, op.lift, _aperture_inverse(w.solvers, op, op.D' * surplus), -1.0, 1.0)
+    else
+        w.pressure = half ./ dt
+    end
+    return acceleration
+end
+
+# Give the momentum of `v` to the independent unknowns: one velocity for the two
+# copies of a normal on a grid-line interface, and slivers that differ from their
+# partner like the fitted layer. A sliver has too little mass and too few data for
+# a velocity of its own.
 function _slave_slivers!(v, op, layer, profile, solvers)
-    isempty(op.slivers) && return v
+    isempty(op.slivers) && isempty(op.shared) && return v
     layer_slots!(profile, layer, op.s)
-    force = zeros(length(v))
+    momentum = op.metric.M * v
     for (i, j, w) in op.slivers
         difference = profile[i] - profile[j]
-        r = w * ((isfinite(difference) ? difference : 0.0) - (v[i] - v[j]))
-        force[i] += r
-        force[j] -= r
+        isfinite(difference) || continue
+        momentum[i] += w * difference
+        momentum[j] -= w * difference
     end
-    return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * force), 1.0, 1.0)
+    return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * momentum))
 end
 
 function _keep_slots!(destination, op, values)
