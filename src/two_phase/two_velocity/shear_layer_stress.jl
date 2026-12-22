@@ -158,20 +158,23 @@ end
 # aperture where the interface crosses a grid line. A part below a tenth of a cell
 # therefore hands its stress, gradually, to its thicker neighbours of the same
 # phase: it enters all differences with their velocity. All of them take a share:
-# next to a corner two can be equally thick, and the smallest wave would choose.
-function _layer_support!(w, s)
+# next to a corner two can be equally thick, and the smallest wave would choose. A
+# part whose faces do not determine both components of its velocity keeps nothing.
+function _layer_support!(w, s, Qt)
     n, t = length(s.mesh.faces), s.topology
+    complete(c, p) = all(d -> !isempty(nzrange(Qt, _aperture_row(c, p, d))), 1:2)
     empty!(w.parts)
     for p in 1:2, c in axes(w.range, 1)
         first, total = length(w.parts) + 1, 0.0
         x = 10s.V[c, p] / t.spacing[c]^2
         own = 0 < x < 1 ? x^2 * (3 - 2x) : 1.0
+        x > 0 && !complete(c, p) && (own = 0.0)
         push!(w.parts, (c, own))
         own < 1 && for q in 1:4, f in (t.sides[q, c], t.second[q, c])
             f > 0 || continue
             other = t.face_cells[1, f] == c ? t.face_cells[2, f] : t.face_cells[1, f]
             excess = s.apertures[f + (p - 1) * n] * s.V[other, p] - s.V[c, p]
-            excess > 0 || continue
+            excess > 0 && complete(other, p) || continue
             push!(w.parts, (other, excess))
             total += excess
         end
@@ -569,11 +572,12 @@ function _near_squares!(w, s, Qt, layer, diffusion, mu)
             push!(views, _LayerView(q, t.fit, weight, share, g, smooth))
         end
     end
+    # Every row on a face without a trace, whether it sees a layer or not.
     for f in 1:n
         w.trace[f] == 0 || continue
         for e in nzrange(strain, f)
             q = rowvals(strain)[e]
-            seen[q] == 0 || continue
+            seen[q] == -1 && continue
             seen[q] = -1
             push!(views, _LayerView(q, 0, 0.0, 0.0, 0.0, (0.0, 0.0, 0.0)))
         end
@@ -620,7 +624,7 @@ end
 function _layer_stress!(w::LayerStress, op, model, diffusion, layer, dt)
     s, Qt = op.s, layer.gather
     mu, rho = model.dynamic_viscosity, model.density
-    _layer_support!(w, s)
+    _layer_support!(w, s, Qt)
     _layer_columns!(w, op)
     _layer_shapes!(w, s, Qt, layer.fits, mu, mu ./ rho, dt)
     _resolved_forms!(w, s, layer.fits, mu)
