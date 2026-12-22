@@ -457,7 +457,7 @@ function _wet_viscous_block!(work, A)
     )
 end
 
-function _wet_krylov!(work, A, rhs, B, symmetric, limit)
+function _wet_krylov!(work, A, rhs, B, symmetric, limit, negligible = nothing)
     n = length(rhs)
     k = symmetric ? work.cg : work.gmres
     if isnothing(k) || isnothing(_resize_krylov_workspace!(k, n))
@@ -467,21 +467,22 @@ function _wet_krylov!(work, A, rhs, B, symmetric, limit)
             k = work.gmres = Krylov.GmresWorkspace(A, rhs; memory = 24)
         end
     end
-    return _wet_iterations!(work, k, A, rhs, B, limit)
+    return _wet_iterations!(work, k, A, rhs, B, limit, negligible)
 end
 
 # At a sliver the inverse band can amplify the rounding error in b - A*x
 # above the velocity tolerance, even for an exact band solve. Test the
 # componentwise backward error without forming abs.(A) or dividing by zero.
-function _wet_backward_ok!(scale, A::SparseMatrixCSC, x, b, r)
-    @. scale = abs(b)
+# Momenta below `negligible` need no relative accuracy.
+function _wet_backward_ok!(scale, A::SparseMatrixCSC, x, b, r, negligible)
+    isnothing(negligible) ? (@. scale = abs(b)) : (@. scale = max(abs(b), negligible))
     for j in eachindex(x), k in nzrange(A, j)
         scale[rowvals(A)[k]] += abs(nonzeros(A)[k]) * abs(x[j])
     end
     return _wet_backward_ok(scale, r)
 end
 
-function _wet_backward_ok!(scale, A::_WetViscous, x, b, r)
+function _wet_backward_ok!(scale, A::_WetViscous, x, b, r, _)
     # Combine overlapping mass, stress and drag entries *before* taking
     # absolute values. A global bound could hide a small phase's defect.
     @. scale = abs(b)
@@ -502,7 +503,7 @@ function _wet_backward_ok(scale, r)
     return true
 end
 
-function _wet_iterations!(work, k, A, rhs, B, limit)
+function _wet_iterations!(work, k, A, rhs, B, limit, negligible)
     n = length(rhs)
     r = copyto!(resize!(work.residual, n), rhs)
     x = fill!(resize!(work.correction, n), 0.0)
@@ -548,7 +549,7 @@ function _wet_iterations!(work, k, A, rhs, B, limit)
         defect = norm(ldiv!(k.x, B, r), Inf)
         if momentum <= target
             isfinite(initial) && defect <= 64eps() * initial && return x, iterations
-            _wet_backward_ok!(k.x, A, x, rhs, r) && return x, iterations
+            _wet_backward_ok!(k.x, A, x, rhs, r, negligible) && return x, iterations
         end
         iszero(k.stats.niter) && break
     end

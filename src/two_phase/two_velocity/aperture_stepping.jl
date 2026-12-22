@@ -137,7 +137,14 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpo
         end
         if !isempty(slots)
             factor = isempty(band) ? nothing : lu(WetGeometry.restrict(A, band))
-            x, _ = _wet_krylov!(work, A, reduced, _WetBlock(work, A, band, factor), false, limit)
+            # Without the stock ties a part can weigh next to nothing. Its velocity
+            # is decided afterwards, by its partner: the rounding error of the
+            # momentum of a full cell is small enough.
+            nf, speed = length(new.s.mesh.faces), norm(u, Inf)
+            negligible = midpoint ?
+                [new.s.density[cld(j, nf)] * new.s.topology.area[mod1(j, nf)]^2 * speed for j in slots] :
+                nothing
+            x, _ = _wet_krylov!(work, A, reduced, _WetBlock(work, A, band, factor), false, limit, negligible)
             for (i, j) in pairs(slots)
                 v[j] = x[i]
             end
@@ -234,9 +241,9 @@ function _shear_layer_step!(
     unresolved = workspace.unresolved_curvature_faces
     unresolved[] = 0
     shear_layers!(w.layer, op.s, model.interface, v, model.density, model.dynamic_viscosity)
-    _slave_slivers!(v, op, w.layer, w.values, w.solvers)
+    _slave_slivers!(v, op, w.layer, w.solvers)
     _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, w.solvers, cycle_limit)
-    _slave_slivers!(v, op, w.layer, w.values, w.solvers)
+    _slave_slivers!(v, op, w.layer, w.solvers)
     before = copy(v)
     _aperture_forces!(v, op, model, half, unresolved, w.solvers)
     _keep_slots!(w.previous, old, start)
@@ -269,15 +276,13 @@ end
 # copies of a normal on a grid-line interface, and slivers that differ from their
 # partner like the fitted layer. A sliver has too little mass and too few data for
 # a velocity of its own.
-function _slave_slivers!(v, op, layer, profile, solvers)
+function _slave_slivers!(v, op, layer, solvers)
     isempty(op.slivers) && isempty(op.shared) && return v
-    layer_slots!(profile, layer, op.s)
+    difference = layer_differences!(Float64[], layer, op.s, op.slivers)
     momentum = op.metric.M * v
-    for (i, j, w) in op.slivers
-        difference = profile[i] - profile[j]
-        isfinite(difference) || continue
-        momentum[i] += w * difference
-        momentum[j] -= w * difference
+    for (k, (i, j, w)) in pairs(op.slivers)
+        momentum[i] += w * difference[k]
+        momentum[j] -= w * difference[k]
     end
     return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * momentum))
 end
