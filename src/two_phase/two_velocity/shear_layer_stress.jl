@@ -71,6 +71,35 @@ function _layer_shares!(shares, s, Qt, fits, mu, nu, dt)
     return shares
 end
 
+# The stress must reach the bulk of the phase where it acts. The faces of a thin
+# part share its momentum in proportion to their apertures, however small these
+# are, so its velocity is replaced by the one of the thick neighbour of the same
+# phase, gradually below half a cell.
+function _layer_support(s)
+    n, nc = length(s.mesh.faces), size(s.V, 1)
+    partner, best = zeros(Int, nc, 2), copy(s.V)
+    for p in 1:2, f in 1:n
+        a = s.apertures[f + (p - 1) * n]
+        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        for (c, other) in ((i, j), (j, i))
+            a * s.V[other, p] > best[c, p] || continue
+            partner[c, p], best[c, p] = other, a * s.V[other, p]
+        end
+    end
+    I, J, V = collect(1:4nc), collect(1:4nc), ones(4nc)
+    for p in 1:2, c in 1:nc
+        x = 2s.V[c, p] / s.topology.spacing[c]^2
+        0 < x < 1 && partner[c, p] > 0 || continue
+        own = x^2 * (3 - 2x)
+        for d in 1:2
+            q = _aperture_row(c, p, d)
+            V[q] = own
+            push!(I, _aperture_row(partner[c, p], p, d)); push!(J, q); push!(V, 1 - own)
+        end
+    end
+    return sparse(I, J, V, 4nc, 4nc)
+end
+
 # Mixture trace of the stress rows. Next to the interface the momentum of the
 # scheme sits in the cells (the inertia is not diagonal there), so a uniform force
 # accelerates uniformly only if the trace averages cell velocities.
@@ -113,13 +142,13 @@ function _layer_mixture(s, Qt)
 end
 
 "Matrix of the viscous dissipation on the independent wet slots of `op`."
-function _layer_viscous_matrix(op, model, diffusion, layer, u, dt; tie = true, rest = true)
+function _layer_viscous_matrix(op, model, diffusion, layer, u, dt; tie = false, rest = true)
     s = op.s
     n = length(s.mesh.faces)
     mu, rho = model.dynamic_viscosity, model.density
     nu = mu ./ rho
-    Qt = copy(transpose(s.Q))
-    shear_layers!(layer, s, Qt, model.interface, u, rho, mu)
+    shear_layers!(layer, s, model.interface, u, rho, mu)
+    Qt = layer.gather * _layer_support(s)
     fits = layer.fits
     shares = _layer_shares!(_LayerShare[], s, Qt, fits, mu, nu, dt)
     of = [Int[] for _ in fits]
@@ -257,11 +286,16 @@ function _shear_layer_viscous_step!(u, op, model, phase, dt, layer, work, limit)
     diffusion = _update_dynamic_viscosity!(phase.diffusion, model.interface, model.dynamic_viscosity)
     stats = phase.diffusion_solver.stats
     K = _layer_viscous_matrix(op, model, diffusion, layer, u, dt)
-    A = Symmetric(op.M + (dt / 2) * K)
+    # Two-stage SDIRK, second order and L-stable: thin parts relax to their
+    # neighbours in much less than a step and must not ring.
+    g = 1 - 1 / sqrt(2)
+    A = Symmetric(op.M + (g * dt) * K)
+    factor = cholesky(A)
     x = u[op.slots]
-    rhs = K * x
-    rhs .*= -dt
-    delta = cholesky(A) \ rhs
+    stress = K * x
+    first_stage = x - factor \ (g * dt * stress)
+    rhs = -g * dt * stress - (1 - g) * dt * (K * first_stage)
+    delta = factor \ rhs
     stats.method = :cholesky
     stats.preconditioner = :none
     stats.cycles = 1

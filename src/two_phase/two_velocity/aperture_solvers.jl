@@ -39,10 +39,11 @@ end
 # restriction. Flux has no auxiliary T modes. The two skew terms are applied
 # as column updates in the same fixed liquid/gas order as the inertia. With
 # `midpoint`, every trace with inertia at both ends of the step is transported
-# with the mean of its two values; only births and deaths use the terminal one.
+# with the mean of its two values; only births and deaths use the terminal one,
+# and parts of very different volume exchange momentum upwind.
 function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs, midpoint = false)
     p, q = old.metric, new.metric
-    K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w)
+    K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w; upwind = midpoint)
     w.mid_t = _cmdgfm_transpose!(w.mid_t, mid, w.cursors)
     w.change_t = _cmdgfm_transpose!(w.change_t, change, w.cursors)
     n = length(slots)
@@ -238,7 +239,7 @@ function _wet_project!(w, op, u, dt, tolerance, limit)
     # Avoid an ill-conditioned round trip through M on a tiny aperture.
     nf = length(s.mesh.faces)
     if any(f -> u[f] != u[nf + f], op.shared)
-        impulse = mul!(resize!(w.metric_predictor, length(u)), op.metric.M, u)
+        impulse = mul!(resize!(w.metric_predictor, length(u)), op.inertia, u)
         mul!(rhs, lift', impulse)
         _mimetic_metric_solve!(v, w, rhs)
     else

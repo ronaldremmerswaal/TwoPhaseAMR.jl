@@ -10,7 +10,7 @@ end
 function _register_aperture_transfer!(amr, velocity, model, workspace)
     if isnothing(workspace)
         solver = _two_velocity_projection_solver(model.pressure_projection, model.interface, model.density)
-        work = _two_velocity_projection_workspace(solver)
+        work = _two_velocity_projection_workspace(solver, model)
     else
         state = _two_velocity_flow_workspace!(workspace.two_phase, model)
         solver, work = state.projection_solver, state.projection_workspace
@@ -202,8 +202,8 @@ function _aperture_remap!(values, velocity, op, target, solvers = nothing)
             j = n + f
             jump = values[j] - values[f]
             values[j] = values[f]
-            for k in nzrange(op.metric.M, j)
-                rhs[rowvals(op.metric.M)[k]] += nonzeros(op.metric.M)[k] * jump
+            for k in nzrange(op.inertia, j)
+                rhs[rowvals(op.inertia)[k]] += nonzeros(op.inertia)[k] * jump
             end
         end
     end

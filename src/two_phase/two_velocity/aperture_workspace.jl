@@ -17,6 +17,7 @@ mutable struct ApertureWorkspace{T, M}
     values::Vector{T}
     start::Vector{T}
     layer::ShearLayerWorkspace
+    tied::Bool                  # stock sliver inertia (false with ShearLayer)
     # Velocity one step back and acceleration of the last force step on the
     # face slots (NaN: dry), with the length of the step between them.
     previous::Vector{T}
@@ -78,8 +79,14 @@ function _two_velocity_projection_workspace(s::ApertureSolver{T}) where {T}
         ntuple(_ -> FaceVelocity(m, T), 2),
         circulation, isnothing(circulation) ? nothing : _WetSolvers(s), nothing, nothing,
         isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[],
-        ShearLayerWorkspace(), T[], T[], zero(T)
+        ShearLayerWorkspace(), true, T[], T[], zero(T)
     )
+end
+
+function _two_velocity_projection_workspace(s::ApertureSolver, model)
+    w = _two_velocity_projection_workspace(s)
+    w.tied = !(model.interphase_drag isa ShearLayer)
+    return w
 end
 
 const _ApertureState = TwoVelocityFlowWorkspace{<:Any, <:Any, <:Any, <:Any, <:ApertureSolver}
@@ -117,7 +124,7 @@ function _aperture_operator!(s::ApertureSolver, w::ApertureWorkspace)
             # and work replay still read both ends of this time slab.
             op = WetProjection.assemble(
                 field; density = s.density, topology = pressure.topology,
-                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly
+                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly, tied = w.tied
             )
             _wet_pressure_setup!(s, pressure, op, scratch)
             w.spare, w.op = w.op, op
@@ -173,7 +180,7 @@ end
 function _aperture_solve!(velocity, pressure, s, w, op, predictor, dt, tolerance, limit)
     result = _aperture_project(w.solvers, op, predictor, dt, tolerance, limit)
     _copy_projection_cell_solution!(pressure, enumerate(result.p ./ dt))
-    M = op.metric.M
+    M = get(op, :inertia, op.metric.M)
     before = M * predictor
     energy = dot(predictor, before)
     change = result.u - predictor
