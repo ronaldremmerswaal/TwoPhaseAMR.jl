@@ -20,12 +20,116 @@ struct GeneralShear end
 
 const _GeneralRow = SparseVector{Float64, Int}
 
+# Local sparse rows carry only a handful of entries. Combining them through
+# the generic SparseVector operations allocates temporaries, copies and
+# binary searches per entry; merge the sorted index lists directly instead.
+@inline function _row_combine(a::_GeneralRow, b::_GeneralRow, sa::Float64, sb::Float64)
+    ia, va = nonzeroinds(a), nonzeros(a)
+    ib, vb = nonzeroinds(b), nonzeros(b)
+    na, nb = length(ia), length(ib)
+    inds = Vector{Int}(undef, na + nb)
+    vals = Vector{Float64}(undef, na + nb)
+    i = j = used = 1
+    @inbounds while i <= na && j <= nb
+        ai, bj = ia[i], ib[j]
+        if ai < bj
+            v = sa * va[i]
+            i += 1
+            iszero(v) && continue
+        elseif bj < ai
+            v = sb * vb[j]
+            j += 1
+            iszero(v) && continue
+        else
+            v = sa * va[i] + sb * vb[j]
+            i += 1
+            j += 1
+            iszero(v) && continue
+        end
+        inds[used] = min(ai, bj)
+        vals[used] = v
+        used += 1
+    end
+    @inbounds while i <= na
+        v = sa * va[i]
+        if !iszero(v)
+            inds[used] = ia[i]
+            vals[used] = v
+            used += 1
+        end
+        i += 1
+    end
+    @inbounds while j <= nb
+        v = sb * vb[j]
+        if !iszero(v)
+            inds[used] = ib[j]
+            vals[used] = v
+            used += 1
+        end
+        j += 1
+    end
+    resize!(inds, used - 1)
+    resize!(vals, used - 1)
+    return SparseVector(length(a), inds, vals)
+end
+
+@inline _row_add(a::_GeneralRow, b::_GeneralRow) = _row_combine(a, b, 1.0, 1.0)
+@inline _row_sub(a::_GeneralRow, b::_GeneralRow) = _row_combine(a, b, 1.0, -1.0)
+
+function _row_scale(a::_GeneralRow, s::Float64)
+    inds = nonzeroinds(a)
+    va = nonzeros(a)
+    outinds = Vector{Int}(undef, length(inds))
+    out = Vector{Float64}(undef, length(inds))
+    used = 0
+    @inbounds for i in eachindex(inds)
+        v = s * va[i]
+        if !iszero(v)
+            used += 1
+            outinds[used] = inds[i]
+            out[used] = v
+        end
+    end
+    resize!(outinds, used)
+    resize!(out, used)
+    return SparseVector(length(a), outinds, out)
+end
+
+function _row_div(a::_GeneralRow, s::Float64)
+    inds = nonzeroinds(a)
+    va = nonzeros(a)
+    outinds = Vector{Int}(undef, length(inds))
+    out = Vector{Float64}(undef, length(inds))
+    used = 0
+    @inbounds for i in eachindex(inds)
+        v = va[i] / s
+        if !iszero(v)
+            used += 1
+            outinds[used] = inds[i]
+            out[used] = v
+        end
+    end
+    resize!(outinds, used)
+    resize!(out, used)
+    return SparseVector(length(a), outinds, out)
+end
+
 struct _GeneralVertex
     faces::NTuple{4, Int}        # u below/above, v left/right
     z::NTuple{2, _GeneralRow}    # common endpoint velocity
     halves::NTuple{4, _GeneralRow}
     jump::NTuple{3, _GeneralRow} # liquid minus gas: u_y, v_x, u_x (= -v_y)
     f::NTuple{4, Float64}        # hat-weighted incident liquid lengths
+end
+
+struct _GeneralFit
+    x::Float64
+    y::Float64
+    p::NTuple{2, Float64}
+    h::Float64
+    μ::NTuple{2, Float64}
+    w::Float64
+    B::Matrix{Float64}
 end
 
 @inline _general_fraction(q, c) =
@@ -194,12 +298,10 @@ function _general_vertex(q, Et, faces, cells, h, μ, planes)
     fy, fx = (f[1] + f[2]) / 2, (f[3] + f[4]) / 2
     fc = sum(c -> _general_fraction(q, c), cells) / 4
     U = ntuple(i -> q.Rt[:, faces[i]], 4)
-    du, dv = (U[2] - U[1]) / h, (U[4] - U[3]) / h
-    N = spzeros(nslots)
+    du, dv = _row_div(_row_sub(U[2], U[1]), h), _row_div(_row_sub(U[4], U[3]), h)
     normals = NTuple{3, Float64}[]
     for c in cells
         1 <= c <= size(q.s.V, 1) || return nothing
-        N += (Et[:, 2c - 1] - Et[:, 2c]) / 4
         _general_mixed(q, c) || continue
         p = planes[c]
         isnothing(p) && return nothing
@@ -209,27 +311,45 @@ function _general_vertex(q, Et, faces, cells, h, μ, planes)
         g in q.grid || continue
         push!(normals, q.s.mesh.faces[g].axis == 1 ? (1.0, 0.0, 1.0) : (0.0, 1.0, 1.0))
     end
+    if isempty(normals)
+        # Pure square vertex: no interface compliance, no strain coupling.
+        z = (_row_scale(_row_add(U[1], U[2]), 0.5), _row_scale(_row_add(U[3], U[4]), 0.5))
+        halves = (du, du, dv, dv)
+        J = ntuple(_ -> spzeros(nslots), 3)
+        all(_general_finite, (z..., halves..., J...)) || return nothing
+        return _GeneralVertex(faces, z, halves, J, f)
+    end
+    N = spzeros(nslots)
+    for c in cells
+        N = _row_add(N, _row_scale(_row_sub(Et[:, 2c - 1], Et[:, 2c]), 0.25))
+    end
     # For affine transmission [∇u]=[1/μ] τ t⊗n. Project the MAC strain on
     # nt. Its three samples have DIFFERENT phase fractions; account for
     # these in the compliance. Conflicting PLICs can extrapolate outside
     # the material interval; bound the compliance, not the wet support.
     J = ntuple(_ -> spzeros(nslots), 3)
     total = sum(last, normals; init = 0.0)
-    if !isempty(normals)
-        (isfinite(total) && total > 0) || return nothing
-    end
+    (isfinite(total) && total > 0) || return nothing
     for (x, y, w) in normals
         k, m = y * y - x * x, 2x * y
         F = clamp(k * (y * y * fy - x * x * fx) + m * m * fc, 0.0, 1.0)
         H = _general_harmonic(F, μ)
         isfinite(H) || return nothing
-        g = (w / total) * (inv(μ[1]) - inv(μ[2])) * H * (k * (du + dv) + m * N)
+        scale = (w / total) * (inv(μ[1]) - inv(μ[2])) * H
+        g = _row_scale(_row_add(_row_scale(_row_add(du, dv), k), _row_scale(N, m)), scale)
         isfinite(norm(g, Inf)) || return nothing
-        J = (J[1] + y * y * g, J[2] - x * x * g, J[3] + x * y * g)
+        J = (
+            _row_add(J[1], _row_scale(g, y * y)),
+            _row_sub(J[2], _row_scale(g, x * x)),
+            _row_add(J[3], _row_scale(g, x * y)),
+        )
     end
-    cy, cx = (f[1] - f[2]) / 2 * J[1], (f[3] - f[4]) / 2 * J[2]
-    halves = (du + cy, du - cy, dv + cx, dv - cx)
-    z = ((U[1] + U[2] + h * cy) / 2, (U[3] + U[4] + h * cx) / 2)
+    cy, cx = _row_scale(J[1], (f[1] - f[2]) / 2), _row_scale(J[2], (f[3] - f[4]) / 2)
+    halves = (_row_add(du, cy), _row_sub(du, cy), _row_add(dv, cx), _row_sub(dv, cx))
+    z = (
+        _row_scale(_row_add(_row_add(U[1], U[2]), _row_scale(cy, h)), 0.5),
+        _row_scale(_row_add(_row_add(U[3], U[4]), _row_scale(cx, h)), 0.5),
+    )
     all(_general_finite, (z..., halves..., J...)) || return nothing
     return _GeneralVertex(faces, z, halves, J, f)
 end
@@ -298,32 +418,51 @@ function _general_edge_work(q, g, u, v, k, sign, h, b, f, x, y, center)
     L = q.s.topology.area[g]
     a = q.a[g]
     low = q.flags[g] == _MIMETIC_LIQUID_LOW ? 1 : -1
-    j = (axis == 1 ? -1 : 1) * (u.jump[3] + v.jump[3])
+    jump3 = _row_add(u.jump[3], v.jump[3])
+    j = _row_scale(jump3, Float64(axis == 1 ? -1 : 1))
     # A grid-line identification stores two full copies. Its 1/2 mean
     # is not an interior interface crossing along the face: do not infer
     # a kink from an oblique chord at the next vertex.
-    cap = g in q.grid ? spzeros(length(j)) : (low * L * a * (1 - a) / 4) * j
+    cap = g in q.grid ? spzeros(length(j)) : _row_scale(j, low * L * a * (1 - a) / 4)
     U = q.Rt[:, g]
-    V = (u.z[3 - axis] + v.z[3 - axis]) / 2 + cap
+    V = _row_add(_row_scale(_row_add(u.z[3 - axis], v.z[3 - axis]), 0.5), cap)
     measure = sign * L / h^2
     if isnothing(center)
-        return measure * V, measure * cap, nothing
+        return _row_scale(V, measure), _row_scale(cap, measure), nothing
     end
     tn, tt = axis == 1 ? (y, -x) : (-x, y)
-    D = (b - f) * (tn * (U - center[axis]) + tt * (V - center[3 - axis]))
+    D = _row_scale(
+        _row_add(
+            _row_scale(_row_sub(U, center[axis]), tn),
+            _row_scale(_row_sub(V, center[3 - axis]), tt),
+        ),
+        b - f,
+    )
     if 0 < b < 1
         side = (axis == 1 ? y : x) >= 0 ? 1 : -1
         # Distribute the discrepancy from the prescribed face integral
         # as 6s(1-s) on [0,1]. Its partial integral is b²(3-2b).
         function contrast(d, M, jump)
-            mean = (u.z[d] + v.z[d]) / 2 + (side * L * b * (1 - b) / 4) * jump
-            return side / 2 * (u.z[d] - v.z[d]) + (2b - 1) * (M - mean)
+            mean = _row_add(
+                _row_scale(_row_add(u.z[d], v.z[d]), 0.5),
+                _row_scale(jump, side * L * b * (1 - b) / 4),
+            )
+            return _row_add(
+                _row_scale(_row_sub(u.z[d], v.z[d]), side / 2),
+                _row_scale(_row_sub(M, mean), 2b - 1),
+            )
         end
-        Δn = contrast(axis, U, u.jump[axis] + v.jump[axis])
+        Δn = contrast(axis, U, _row_add(u.jump[axis], v.jump[axis]))
         Δt = contrast(3 - axis, V, j)
-        D += b * (1 - b) * (tn * Δn + tt * Δt)
+        D = _row_add(
+            D,
+            _row_scale(
+                _row_add(_row_scale(Δn, tn), _row_scale(Δt, tt)),
+                b * (1 - b),
+            ),
+        )
     end
-    return measure * V, measure * cap, (measure * tn) * D
+    return _row_scale(V, measure), _row_scale(cap, measure), _row_scale(D, measure * tn)
 end
 
 # Condensation in a mixed cell. F is the single intrinsic divergence, not
@@ -342,8 +481,8 @@ function _general_cell!(add!, q, Et, c, rr, data, endpoint, μ, planes)
     sides = s.topology.sides
     all(g -> g > 0, @view sides[:, c]) || return false
     center = (
-        (q.Rt[:, sides[2, c]] + q.Rt[:, sides[4, c]]) / 2,
-        (q.Rt[:, sides[1, c]] + q.Rt[:, sides[3, c]]) / 2,
+        _row_scale(_row_add(q.Rt[:, sides[2, c]], q.Rt[:, sides[4, c]]), 0.5),
+        _row_scale(_row_add(q.Rt[:, sides[1, c]], q.Rt[:, sides[3, c]]), 0.5),
     )
     nslots = size(Et, 1)
     S = spzeros(nslots)
@@ -351,9 +490,13 @@ function _general_cell!(add!, q, Et, c, rr, data, endpoint, μ, planes)
     for r in rr
         v = data[r]
         i, j = _general_corner(q, c, v)
-        z = v.halves[i] + v.halves[j]
-        S += z / 4
-        push!(fluct, z - (v.f[i] - f) * v.jump[1] - (v.f[j] - f) * v.jump[2])
+        z = _row_add(v.halves[i], v.halves[j])
+        S = _row_add(S, _row_scale(z, 0.25))
+        fluctrow = _row_sub(
+            _row_sub(z, _row_scale(v.jump[1], v.f[i] - f)),
+            _row_scale(v.jump[2], v.f[j] - f),
+        )
+        push!(fluct, fluctrow)
     end
     D = spzeros(nslots)
     for k in 1:4
@@ -364,36 +507,47 @@ function _general_cell!(add!, q, Et, c, rr, data, endpoint, μ, planes)
             q, g, u, v, k, sign, h,
             _general_edge(x, y, d, k), f, x, y, center,
         )
-        S += cap
-        D += C
+        S = _row_add(S, cap)
+        D = _row_add(D, C)
     end
     _general_finish!(add!, c, h, f, μ, x, y, X, Y, S, D)
-    avg = sum(fluct) / 4
+    avg = fluct[1]
+    for i in 2:length(fluct)
+        avg = _row_add(avg, fluct[i])
+    end
+    avg = _row_scale(avg, 0.25)
     for z in fluct
-        add!(h * h * _general_harmonic(f, μ) / 4, z - avg, :variation, c)
+        add!(h * h * _general_harmonic(f, μ) / 4, _row_sub(z, avg), :variation, c)
     end
     return true
 end
 
 function _general_finish!(add!, c, h, f, μ, x, y, X, Y, S, D)
-    A = y * y * X + x * x * Y - x * y * S
-    G = (y * y - x * x) * S + 2x * y * (X - Y)
+    A = _row_sub(
+        _row_add(_row_scale(X, y * y), _row_scale(Y, x * x)),
+        _row_scale(S, x * y),
+    )
+    G = _row_add(
+        _row_scale(S, y * y - x * x),
+        _row_scale(_row_sub(X, Y), 2x * y),
+    )
     H = _general_harmonic(f, μ)
     add!(h * h * H, G, :shear, c)
+    sumXY = _row_add(X, Y)
     for (p, w) in ((1, f), (2, 1 - f))
-        B = p == 1 ? A + D / w : A - D / w
+        scaledD = _row_div(D, w)
+        B = p == 1 ? _row_add(A, scaledD) : _row_sub(A, scaledD)
         add!(2h * h * μ[p] * w, B, :tt, c)
-        add!(2h * h * μ[p] * w, X + Y - B, :nn, c)
+        add!(2h * h * μ[p] * w, _row_sub(sumXY, B), :nn, c)
     end
     return nothing
 end
 
-function _general_corner(q, c, v)
+@inline function _general_corner(q, c, v)
     sides = q.s.topology.sides
-    return (
-        v.faces[1] in (sides[2, c], sides[4, c]) ? 1 : 2,
-        v.faces[3] in (sides[1, c], sides[3, c]) ? 3 : 4,
-    )
+    f1, f3 = v.faces[1], v.faces[3]
+    s1, s2, s3, s4 = sides[1, c], sides[2, c], sides[3, c], sides[4, c]
+    return ((f1 == s2 || f1 == s4) ? 1 : 2, (f3 == s1 || f3 == s3) ? 3 : 4)
 end
 
 function _general_star(q, seed)
@@ -476,10 +630,11 @@ function _general_fits(q, ids, cells, μ, planes)
     h = maximum(g -> mesh.faces[g].area, ids)
     h > 0 && isfinite(h) || return nothing
     A = Matrix{Float64}(undef, length(ids), 6)
-    result = Any[]
+    result = _GeneralFit[]
+    μ = (Float64(μ[1]), Float64(μ[2]))
     for (x, y, p, w) in planes_chart
         (isfinite(x) && isfinite(y) && isfinite(w) && w > 0) || return nothing
-        for (i, g) in pairs(ids)
+        @inbounds for (i, g) in pairs(ids)
             b = mesh.faces[g]
             sur = _general_face_surrogate(q, g)
             isnothing(sur) && return nothing
@@ -498,35 +653,91 @@ function _general_fits(q, ids, cells, μ, planes)
         # Reconstructing arbitrary slopes with too few independent
         # components is not an implicit stationary-wall condition.
         norm(B * A - I, Inf) < 1.0e-8 || return nothing
-        push!(result, (; x, y, p, h, μ, w = w / total, B))
+        push!(result, _GeneralFit(x, y, p, h, μ, w / total, B))
     end
     return result
 end
 
 # Use the mesh lattice, not floating coordinates, to share a hanging
 # endpoint among all incident sides. A full MAC vertex keeps its z.
+function _general_combine(q, ids, v)
+    n = size(q.Rt, 1)
+    Rt = q.Rt
+    inds = Int[]
+    vals = Float64[]
+    sizehint!(inds, 2length(ids))
+    sizehint!(vals, 2length(ids))
+    @inbounds for (j, g) in pairs(ids)
+        x = v[j]
+        iszero(x) && continue
+        for k in nzrange(Rt, g)
+            push!(inds, rowvals(Rt)[k])
+            push!(vals, nonzeros(Rt)[k] * x)
+        end
+    end
+    isempty(inds) && return spzeros(n)
+    # Sort the tiny index/value list (usually a few entries) in place and
+    # combine duplicates, matching a sparse matrix-vector product.
+    @inbounds for i in 2:length(inds)
+        ki, vi = inds[i], vals[i]
+        j = i - 1
+        while j >= 1 && inds[j] > ki
+            inds[j + 1] = inds[j]
+            vals[j + 1] = vals[j]
+            j -= 1
+        end
+        inds[j + 1] = ki
+        vals[j + 1] = vi
+    end
+    used = 1
+    @inbounds for i in 2:length(inds)
+        if inds[i] == inds[used]
+            vals[used] += vals[i]
+        else
+            used += 1
+            inds[used] = inds[i]
+            vals[used] = vals[i]
+        end
+    end
+    # Drop exact cancellations and compact in place.
+    out = 0
+    @inbounds for i in 1:used
+        if !iszero(vals[i])
+            out += 1
+            inds[out] = inds[i]
+            vals[out] = vals[i]
+        end
+    end
+    resize!(inds, out)
+    resize!(vals, out)
+    return SparseVector(n, inds, vals)
+end
+
 function _general_hanging_vertices!(q, μ, data, endpoint, affected, planes)
     isempty(affected) && return
     mesh = q.s.mesh
     lattice = _finest_lattice_size(mesh)
-    function key(g, k)
+    face_keys = Vector{NTuple{2, NTuple{2, Int}}}(undef, length(mesh.faces))
+    for g in eachindex(mesh.faces)
         b = mesh.faces[g]
         a, l, r = _face_lattice_geometry(mesh, b, lattice)
-        p = k == 1 ? l : r
-        return _ls_stress_key(mesh, lattice, b.axis == 1 ? (a, p) : (p, a))
+        face_keys[g] = (
+            _ls_stress_key(mesh, lattice, b.axis == 1 ? (a, l) : (l, a)),
+            _ls_stress_key(mesh, lattice, b.axis == 1 ? (a, r) : (r, a)),
+        )
     end
     stars = Dict{NTuple{2, Int}, Vector{Int}}()
     t = q.s.topology
     for c in affected, k in 1:4, g in (t.sides[k, c], t.second[k, c])
         g > 0 || continue
         for i in 1:2
-            haskey(endpoint, (g, i)) || get!(Vector{Int}, stars, key(g, i))
+            haskey(endpoint, (g, i)) || get!(Vector{Int}, stars, face_keys[g][i])
         end
     end
     for g in eachindex(mesh.faces)
         _general_openface(q, g) || continue
         for i in 1:2
-            seed = get(stars, key(g, i), nothing)
+            seed = get(stars, face_keys[g][i], nothing)
             isnothing(seed) || push!(seed, g)
         end
     end
@@ -547,33 +758,37 @@ function _general_hanging_vertices!(q, μ, data, endpoint, affected, planes)
         store = zeros(length(ids), 5)
         for a in P
             x, y = a.x, a.y
+            B = a.B
             for axis in 1:2
                 m, _ = _general_jet(mesh, (; center = point, axis, area = 0.0), axis, x, y, a.p, a.h, a.μ)
-                for k in 1:6, i in eachindex(ids)
-                    store[i, axis] += a.w * m[k] * a.B[k, i]
+                @inbounds for k in 1:6
+                    wk = a.w * m[k]
+                    for i in eachindex(ids)
+                        store[i, axis] += wk * B[k, i]
+                    end
                 end
             end
-            for i in eachindex(ids)
-                j = a.w * minimum(a.μ) * (inv(a.μ[1]) - inv(a.μ[2])) / a.h * a.B[6, i]
+            scale = a.w * minimum(a.μ) * (inv(a.μ[1]) - inv(a.μ[2])) / a.h
+            @inbounds for i in eachindex(ids)
+                j = scale * B[6, i]
                 store[i, 3] += y * y * j
                 store[i, 4] -= x * x * j
                 store[i, 5] += x * y * j
             end
         end
         all(isfinite, store) || continue
-        R = q.Rt[:, ids]
         id -= 1
-        z = ntuple(i -> R * sparsevec(store[:, i]), 2)
-        jump = ntuple(i -> R * sparsevec(store[:, i + 2]), 3)
+        z = ntuple(i -> _general_combine(q, ids, @view(store[:, i])), 2)
+        jump = ntuple(i -> _general_combine(q, ids, @view(store[:, i + 2])), 3)
         all(_general_finite, (z..., jump...)) || continue
         data[id] = _GeneralVertex(
-            (0, 0, 0, 0), z, ntuple(_ -> spzeros(size(R, 1)), 4), jump,
+            (0, 0, 0, 0), z, ntuple(_ -> spzeros(size(q.Rt, 1)), 4), jump,
             (0.0, 0.0, 0.0, 0.0),
         )
         for g in seed
-            if key(g, 1) == p
+            if face_keys[g][1] == p
                 endpoint[g, 1] = id
-            elseif key(g, 2) == p
+            elseif face_keys[g][2] == p
                 endpoint[g, 2] = id
             end
         end
@@ -621,8 +836,8 @@ function _general_transition!(add!, q, Et, d, c, rr, data, endpoint, μ, planes)
         lo, hi = _mimetic_face_interval(t, c, k, g, Float64)
         b = mix ? _general_edge(x, y, a, k, lo, hi) : f
         V, _, C = _general_edge_work(q, g, u, v, k, sign, h, b, f, x, y, center)
-        S += V
-        mix && (D += C)
+        S = _row_add(S, V)
+        mix && (D = _row_add(D, C))
     end
     H = _general_harmonic(f, μ)
     isfinite(H) || return false
@@ -641,32 +856,60 @@ function _general_transition!(add!, q, Et, d, c, rr, data, endpoint, μ, planes)
     _general_clean_star(q, cells) || return false
     P = _general_fits(q, ids, cells, μ, planes)
     isnothing(P) && return false
-    Q = q.Rt[:, ids]
     w = [d.stress_measures[r] * d.stress_interpolation[r, c] for r in rr]
     fluct = _GeneralRow[]
+    # The affine jet depends on the face and chart only. Accumulate each
+    # face's interpolation coefficients once for all transition rows.
+    face_index = Dict{Int, Int}()
+    face_list = Int[]
+    for r in rr, k in nzrange(E, r)
+        g = rowvals(E)[k]
+        haskey(face_index, g) && continue
+        isnothing(_general_face_surrogate(q, g)) && return false
+        push!(face_list, g)
+        face_index[g] = length(face_list)
+    end
+    face_coef = Matrix{Float64}(undef, length(ids), length(face_list))
     z = zeros(length(ids))
+    for (fi, g) in pairs(face_list)
+        sur = _general_face_surrogate(q, g)
+        isnothing(sur) && return false
+        axis = s.mesh.faces[g].axis
+        cvec = @view face_coef[:, fi]
+        fill!(cvec, 0.0)
+        for a in P
+            m, _ = _general_jet(s.mesh, sur, axis, a.x, a.y, a.p, a.h, a.μ)
+            B = a.B
+            @inbounds for i in 1:6
+                s_i = a.w * m[i]
+                for j in eachindex(ids)
+                    cvec[j] += s_i * B[i, j]
+                end
+            end
+        end
+    end
     for r in rr
         fill!(z, 0.0)
         for k in nzrange(E, r)
             g = rowvals(E)[k]
-            sur = _general_face_surrogate(q, g)
-            isnothing(sur) && return false
-            b = s.mesh.faces[g]
-            for a in P
-                m, _ = _general_jet(s.mesh, sur, b.axis, a.x, a.y, a.p, a.h, a.μ)
-                for i in 1:6, j in eachindex(ids)
-                    z[j] += a.w * nonzeros(E)[k] * m[i] * a.B[i, j]
-                end
+            cvec = @view face_coef[:, face_index[g]]
+            e = nonzeros(E)[k]
+            @inbounds for j in eachindex(ids)
+                z[j] += e * cvec[j]
             end
         end
         all(isfinite, z) || return false
-        push!(fluct, Et[:, r] - Q * sparsevec(z))
+        push!(fluct, _row_sub(Et[:, r], _general_combine(q, ids, z)))
     end
     total = sum(w)
     isfinite(total) && total > 0 || return false
-    avg = sum(i -> w[i] * fluct[i], eachindex(w)) / total
+    avg = _row_scale(fluct[1], w[1])
+    for i in 2:length(w)
+        avg = _row_add(avg, _row_scale(fluct[i], w[i]))
+    end
+    avg = _row_div(avg, total)
     for i in eachindex(w)
-        add!(w[i] * H, fluct[i] - avg, :variation, c)
+        add!(w[i] * H, _row_sub(fluct[i], avg), :variation, c)
     end
     return true
 end
@@ -716,7 +959,8 @@ function _general_edge_slope(q, g)
     norm((B * X)[3 - a, :] - [a == 2, a == 1]) < 1.0e-10 || return nothing
     w = B[3 - a, :]
     isempty(w) && return nothing
-    return q.Rt[:, faces] * sparsevec(w) - sum(w) * q.Rt[:, g]
+    combined = _general_combine(q, faces, w)
+    return _row_sub(combined, _row_scale(q.Rt[:, g], sum(w)))
 end
 
 function _general_factors(op, model, diffusion)
@@ -730,12 +974,16 @@ function _general_factors(op, model, diffusion)
         (w > 0 && isfinite(w)) || (invalid += 1; return)
         entries = nonzeroinds(u)
         isempty(entries) && return
-        all(i -> isfinite(nonzeros(u)[i]), eachindex(entries)) || (invalid += 1; return)
+        values = nonzeros(u)
+        @inbounds for i in eachindex(entries)
+            isfinite(values[i]) || (invalid += 1; return)
+        end
         push!(W, w); push!(kind, label); push!(index, c)
         row = length(W)
-        for (j, v) in zip(entries, nonzeros(u))
+        @inbounds for i in eachindex(entries)
+            v = values[i]
             iszero(v) && continue
-            push!(ii, row); push!(jj, j); push!(vv, v)
+            push!(ii, row); push!(jj, entries[i]); push!(vv, v)
         end
         return
     end
@@ -816,7 +1064,7 @@ function _general_factors(op, model, diffusion)
                 replaced[c] && continue
                 i, j = _general_corner(q, c, v)
                 w = diffusion.stress_measures[r] * nonzeros(P)[k] * _general_harmonic(_general_fraction(q, c), μ)
-                add!(w, v.halves[i] + v.halves[j], :corner, c)
+                add!(w, _row_add(v.halves[i], v.halves[j]), :corner, c)
             end
         elseif r <= 2nc
             c = cld(r, 2)
@@ -861,7 +1109,7 @@ function _general_factors(op, model, diffusion)
         drow = _general_difference(q, g)
         isnothing(drow) && continue
         w = 4 * H * a * (1 - a) * (s.face_volume[g] / L^2)
-        add!(w, drow + low / 2 * z, :moment, g)
+        add!(w, _row_add(drow, _row_scale(z, low / 2)), :moment, g)
     end
     E = dropzeros!(sparse(ii, jj, vv, length(W), n))
     return (; E, W, kind, index, incomplete, irregular, transition, invalid)
@@ -873,7 +1121,15 @@ function _general_stiffness(op, model, diffusion)
     all(iszero, μ) && return spzeros(n, n)
     all(v -> v > 0 && isfinite(v), μ) || return spzeros(n, n)
     F = _general_factors(op, model, diffusion)
-    return dropzeros!(F.E' * (Diagonal(F.W) * F.E))
+    E = F.E
+    # Row-scale once and multiply two CSC factors; the lazy adjoint with
+    # a Diagonal broadcasts through a much slower generic path.
+    scaled = Vector{Float64}(undef, nnz(E))
+    @inbounds for column in axes(E, 2), p in nzrange(E, column)
+        scaled[p] = nonzeros(E)[p] * F.W[rowvals(E)[p]]
+    end
+    Ew = SparseMatrixCSC(size(E, 1), size(E, 2), E.colptr, E.rowval, scaled)
+    return dropzeros!(sparse(transpose(Ew)) * E)
 end
 
 # K acts on active velocities. Use the identity trace in the wet midpoint
