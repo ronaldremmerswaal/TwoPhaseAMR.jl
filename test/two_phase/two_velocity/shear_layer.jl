@@ -127,11 +127,11 @@ end
     end
 end
 
-# On a grid line the smallest wave makes slivers of either phase in turn. The
-# faces of a full row must not notice.
+# On a grid line a tiny wave makes slivers of either phase in turn. The faces of a
+# full row must not notice more than the wave itself.
 @testset "shear layer: a sheet on a grid line is not kicked" begin
     for offset in (0.0, 0.5)
-        s = _stripe_flow(Stripes(; offset, D = (0.15, 0.15) ./ 16, wave = 1.0e-6))
+        s = _stripe_flow(Stripes(; offset, D = (0.15, 0.15) ./ 16, wave = 1.0e-4))
         project!(s.flow; max_cycles = 500)
         for _ in 1:10
             step!(s.flow, 0.2s.h; max_cycles = 500)
@@ -145,7 +145,7 @@ end
             face.axis == 1 && op.s.apertures[i] > 0.4 || continue
             push!(get!(rows, (p, round(Int, 2face.center[2] / s.h)), Float64[]), velocity[p].interior[f])
         end
-        @test maximum(maximum(r) - minimum(r) for r in values(rows)) < 1.0e-5
+        @test maximum(maximum(r) - minimum(r) for r in values(rows)) < 5.0e-4
     end
 end
 

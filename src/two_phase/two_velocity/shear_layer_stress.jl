@@ -74,8 +74,8 @@ their weight in `weights`, act on faces with a single velocity, `trace`.
 """
 struct LayerStress
     shares::Vector{NTuple{2, _LayerShare}}      # of every fit
-    partner::Matrix{Int}            # cell that carries the stress of a thin part
-    own::Matrix{Float64}            # share of it that stays
+    parts::Vector{Tuple{Int, Float64}}  # cells that carry the stress of a part, with their shares
+    range::Matrix{UnitRange{Int}}       # parts of every cell and phase
     unit::Matrix{NTuple{2, Float64}}    # unit layers in a cell part for the fit `fresh`
     fresh::Matrix{Int}
     layer::_SquareRows
@@ -93,7 +93,7 @@ struct LayerStress
     vectors::NTuple{7, Vector{Float64}}
 end
 LayerStress(nc = 0) = LayerStress(
-    NTuple{2, _LayerShare}[], zeros(Int, nc, 2), ones(nc, 2), fill((0.0, 0.0), nc, 2), zeros(Int, nc, 2),
+    NTuple{2, _LayerShare}[], Tuple{Int, Float64}[], fill(1:0, nc, 2), fill((0.0, 0.0), nc, 2), zeros(Int, nc, 2),
     _SquareRows(), _SquareRows(), Int[], Int[], falses(nc), Float64[], Float64[], Float64[],
     Tuple{Int, Int, Float64, Float64}[], Int[], Int[], Float64[], ntuple(_ -> Float64[], 7)
 )
@@ -123,35 +123,41 @@ end
 
 # Traction on a thin part would reach its phase through faces of very different
 # aperture where the interface crosses a grid line. A part below a tenth of a cell
-# therefore hands its stress, gradually, to its thickest neighbour of the same
-# phase: it enters all differences with the velocity of that neighbour.
+# therefore hands its stress, gradually, to its thicker neighbours of the same
+# phase: it enters all differences with their velocity. All of them take a share:
+# next to a corner two can be equally thick, and the smallest wave would choose.
 function _layer_support!(w, s)
-    n = length(s.mesh.faces)
-    (; partner, own) = w
-    for p in 1:2, c in axes(partner, 1)
-        partner[c, p], own[c, p] = c, s.V[c, p]
-    end
-    for p in 1:2, f in 1:n
-        a = s.apertures[f + (p - 1) * n]
-        a > 0 || continue
-        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-        for (c, other) in ((i, j), (j, i))
-            a * s.V[other, p] > own[c, p] || continue
-            partner[c, p], own[c, p] = other, a * s.V[other, p]
+    n, t = length(s.mesh.faces), s.topology
+    empty!(w.parts)
+    for p in 1:2, c in axes(w.range, 1)
+        first, total = length(w.parts) + 1, 0.0
+        x = 10s.V[c, p] / t.spacing[c]^2
+        own = 0 < x < 1 ? x^2 * (3 - 2x) : 1.0
+        push!(w.parts, (c, own))
+        own < 1 && for q in 1:4, f in (t.sides[q, c], t.second[q, c])
+            f > 0 || continue
+            other = t.face_cells[1, f] == c ? t.face_cells[2, f] : t.face_cells[1, f]
+            excess = s.apertures[f + (p - 1) * n] * s.V[other, p] - s.V[c, p]
+            excess > 0 || continue
+            push!(w.parts, (other, excess))
+            total += excess
         end
-    end
-    for p in 1:2, c in axes(partner, 1)
-        x = 10s.V[c, p] / s.topology.spacing[c]^2
-        own[c, p] = 0 < x < 1 && partner[c, p] != c ? x^2 * (3 - 2x) : 1.0
+        w.range[c, p] = first:length(w.parts)
+        if total > 0
+            for k in (first + 1):length(w.parts)
+                other, excess = w.parts[k]
+                w.parts[k] = (other, (1 - own) * excess / total)
+            end
+        else
+            w.parts[first] = (c, 1.0)
+        end
     end
     return
 end
 
 "Rows of the reconstruction and their shares in component `d` of the velocity of phase `p` in cell `c`."
-@inline function _cell_rows(w, c, p, d)
-    own = w.own[c, p]
-    return ((_aperture_row(c, p, d), own), (_aperture_row(w.partner[c, p], p, d), 1 - own))
-end
+@inline _cell_rows(w, c, p, d) =
+    ((_aperture_row(cell, p, d), share) for (cell, share) in view(w.parts, w.range[c, p]))
 
 "Tangential velocity of phase `p` in cell `c` for unit traction in the two profiles of fit `k`."
 function _unit_layer_cell(w, s, Qt, k, fit, mu, c, p)
@@ -531,7 +537,7 @@ end
 function _shear_layer_viscous_step!(u, op, model, phase, dt, layer, limit)
     diffusion = _update_dynamic_viscosity!(phase.diffusion, model.interface, model.dynamic_viscosity)
     nc = size(op.s.V, 1)
-    size(layer.stress.own, 1) == nc || (layer.stress = LayerStress(nc))
+    size(layer.stress.range, 1) == nc || (layer.stress = LayerStress(nc))
     w = _layer_stress!(layer.stress, op, model, diffusion, layer, dt)
     # Two stages with one matrix: second order like the midpoint rule, but thin parts
     # relax to their neighbours in much less than a step and must not ring (L-stable).

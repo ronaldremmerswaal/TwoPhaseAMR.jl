@@ -507,24 +507,27 @@ function _layer_traces!(work, s, fit, k, id, h)
 end
 
 """
-Velocity difference of the layers between slot `i` and its partner `j` for each
-pair `(i, j, stiffness)`, zero without a layer. Every fit gives the difference of
-its own profile, in which a uniform velocity cancels.
+Velocity of the layers on every sliver relative to the mean of its partners, zero
+without a layer. Every fit gives the difference of its own profile, in which a
+uniform velocity cancels.
 """
-function layer_differences!(values, work::ShearLayerWorkspace, s, pairs)
+function layer_differences!(values, work::ShearLayerWorkspace, s, slivers)
     n = length(s.mesh.faces)
     index = fill!(resize!(work.index, 2n), 0)
-    for (k, (i, _, _)) in enumerate(pairs)
-        index[i] = k
+    for (k, sliver) in pairs(slivers)
+        index[sliver.slot] = k
     end
-    fill!(resize!(values, length(pairs)), 0.0)
-    total = fill!(resize!(work.total, length(pairs)), 0.0)
+    fill!(resize!(values, length(slivers)), 0.0)
+    total = fill!(resize!(work.total, length(slivers)), 0.0)
     for trace in work.traces
         k = index[trace.slot]
         k > 0 || continue
         fit, p = work.fits[trace.fit], cld(trace.slot, n)
-        values[k] += trace.weight * layer_tangent(fit)[s.mesh.faces[mod1(trace.slot, n)].axis] *
-            (layer_excess(fit, p, trace.za, trace.zb) - layer_excess(fit, p, layer_range(s, fit, pairs[k][2])...))
+        difference = layer_excess(fit, p, trace.za, trace.zb)
+        for (j, share) in zip(slivers[k].partners, slivers[k].shares)
+            j > 0 && (difference -= share * layer_excess(fit, p, layer_range(s, fit, j)...))
+        end
+        values[k] += trace.weight * difference * layer_tangent(fit)[s.mesh.faces[mod1(trace.slot, n)].axis]
         total[k] += trace.weight
     end
     for k in eachindex(values)

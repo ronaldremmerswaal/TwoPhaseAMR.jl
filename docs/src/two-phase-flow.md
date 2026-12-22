@@ -45,8 +45,8 @@ appropriate when a shared interfacial velocity is the intended closure.
 
 [`TwoVelocityModel`](@ref) stores separate intrinsic phase velocities. Its two
 independent numerical choices, the pressure projection and the viscous
-coupling of the phases across the interface ([`InterphaseDrag`](@ref)), are
-explicit:
+coupling of the phases across the interface ([`InterphaseDrag`](@ref), or
+[`ShearLayer`](@ref) for unresolved shear layers), are explicit:
 
 ```julia
 velocity_model = TwoVelocityModel(
