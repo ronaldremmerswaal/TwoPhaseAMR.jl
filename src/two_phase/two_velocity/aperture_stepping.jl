@@ -12,7 +12,7 @@ end
 # Analytic initial data may not satisfy the discrete continuity constraints.
 # Project before *both* the CFL and the first sweep. A CFL query alone must
 # not update the public velocity or the retained internal moments.
-function _aperture_prepare!(velocity, state, op)
+function _aperture_prepare!(velocity, state, op, model)
     w = state.projection_workspace
     u = _aperture_gather!(w.values, op, velocity)
     n = length(op.s.mesh.faces)
@@ -22,10 +22,32 @@ function _aperture_prepare!(velocity, state, op)
         u = _aperture_project(w.solvers, op, u, 1.0, sqrt(eps()), 500).u
     end
     w.start = u
+    model.interphase_drag isa ShearLayer && return _shear_layer_prepare!(w, op, model)
     _aperture_carrier!(w.carrier, op, u)
     rate = isnothing(w.circulation) ? 0.0 :
         _subtract_slip_curl!(w.circulation, w.carrier, op, state.projection_solver.interface, u)
     return w.carrier, rate
+end
+
+# The carrier and the shear layers of a second-order step belong to the middle
+# of the step. Extrapolate the traces that existed one step ago and project them
+# on the present apertures, which the interface transport keeps for the whole step.
+function _shear_layer_prepare!(w, op, model)
+    u = w.start = copy(w.start)
+    centred = u
+    if length(w.previous) == length(u)
+        centred = copy(u)
+        for i in op.s.wet
+            isfinite(w.previous[i]) && (centred[i] += (u[i] - w.previous[i]) / 2)
+        end
+        centred = _aperture_project(w.solvers, op, centred, 1.0, sqrt(eps()), 500).u
+    end
+    _aperture_carrier!(w.carrier, op, centred)
+    shear_layers!(
+        w.layer, op.s, w.assembly.Qt, model.interface, centred,
+        model.density, model.dynamic_viscosity
+    )
+    return w.carrier, 0.0
 end
 
 function _timestep_bound(
@@ -33,7 +55,7 @@ function _timestep_bound(
         model::TwoPhaseModel{T, M, F, P}; cfl = 0.45,
     ) where {T, M, F <: AbstractSurfaceTensionMethod, P <: AbstractApertureProjection}
     state = _two_velocity_flow_workspace!(workspace.two_phase, model)
-    carrier, rate = _aperture_prepare!(velocity, state, _aperture_operator!(state))
+    carrier, rate = _aperture_prepare!(velocity, state, _aperture_operator!(state), model)
     bound = _two_phase_timestep_bound(carrier, solver, state.advection, model, cfl)
     return iszero(rate) ? bound : min(bound, cfl / rate)
 end
@@ -47,7 +69,7 @@ end
         nonzeros(M)[first(old)] == nonzeros(N)[first(new)]
 end
 
-function _aperture_transport(old, new, wy, u, work = nothing, limit = 500)
+function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; midpoint = false, impulse = nothing)
     before, after = old.metric, new.metric
     flux = (wy.liquid_flux, wy.gas_flux)
     # Identifying normals is not the disappearance of a phase. Keep both
@@ -77,7 +99,8 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500)
             (old.s.apertures[j] > 0 || new.s.apertures[j] > 0) && push!(slots, j)
         end
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
-        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs)
+        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs, midpoint)
+        isnothing(impulse) || mul!(rhs, work.columns.mid', impulse, 1.0, 1.0)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
         reduced = resize!(work.rhs, length(slots))
@@ -122,6 +145,9 @@ function _aperture_step!(
     phase = workspace.two_phase
     w = state.projection_workspace
     geometry_prepared || _check_transport_timestep(velocity, typeof(dt), solver, workspace, dt, model)
+    model.interphase_drag isa ShearLayer && return _shear_layer_step!(
+        velocity, pressure, workspace, state, model, dt, time, force, tolerance, cycle_limit
+    )
     old = w.op
     circulation = w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
@@ -141,4 +167,59 @@ function _aperture_step!(
     _aperture_sources!(v, op, model, phase, dt, workspace.unresolved_curvature_faces, w.solvers, cycle_limit)
     enforce_no_permeation!(velocity)
     return _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, dt, tolerance, cycle_limit)
+end
+
+# Kick, transport, kick. The acceleration of the last force step (capillarity,
+# gravity and pressure on the present geometry) acts for the first half of the
+# step before the transport; the same forces on the new geometry supply the
+# second half. Adding all of it after the transport would lose the advection of
+# half the impulse, a first-order damping of interface waves.
+function _shear_layer_step!(
+        velocity, pressure, workspace, state, model, dt, time, force, tolerance, cycle_limit
+    )
+    phase = workspace.two_phase
+    w = state.projection_workspace
+    old = w.op
+    start = w.start
+    kick = length(w.acceleration) == length(start)
+    u = copy(start)
+    if kick
+        for i in old.s.wet
+            isfinite(w.acceleration[i]) && (u[i] += dt / 2 * w.acceleration[i])
+        end
+    end
+    half = kick ? dt / 2 : dt
+    _advect_transport_substep!(
+        model.interface, w.carrier, dt, state.advection;
+        scalars = model.scalars, sweep_order = phase.forward ? (1, 2) : (2, 1)
+    )
+    phase.forward = !phase.forward
+    flux = (state.advection.liquid_flux, state.advection.gas_flux)
+    impulse = shear_layer_impulse!(w.layer, old.s, w.assembly.Qt, flux, model.density, dt)
+    op = _aperture_operator!(state)
+    v = _aperture_transport(old, op, state.advection, u, w.solvers, cycle_limit; midpoint = true, impulse)
+    if !isnothing(force)
+        _aperture_scatter!(state.convected, op, v)
+        _body_force_substep!(state.convected, dt, time + dt / 2, force)
+        _aperture_gather!(v, op, state.convected)
+    end
+    unresolved = workspace.unresolved_curvature_faces
+    unresolved[] = 0
+    _aperture_viscous_step!(v, op, model, phase, dt, w.solvers, cycle_limit)
+    before = copy(v)
+    _aperture_forces!(v, op, model, half, unresolved, w.solvers)
+    _keep_slots!(w.previous, old, start)
+    enforce_no_permeation!(velocity)
+    stats = _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, half, tolerance, cycle_limit)
+    @. before = (w.values - before) / half
+    _keep_slots!(w.acceleration, op, before)
+    return stats
+end
+
+function _keep_slots!(destination, op, values)
+    fill!(resize!(destination, length(values)), NaN)
+    for i in op.s.wet
+        destination[i] = values[i]
+    end
+    return destination
 end
