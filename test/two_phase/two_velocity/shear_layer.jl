@@ -117,7 +117,8 @@ end
     noise = op.lift * randn(MersenneTwister(1), length(op.slots))
     for dt in (1.0e-3, 1.0, 1.0e3)
         u = copy(noise)
-        SL._shear_layer_viscous_step!(u, op, s.model, s.flow.workspace.two_phase, dt, w.layer, w.solvers, 500)
+        SL.shear_layers!(w.layer, op.s, s.model.interface, u, s.model.density, s.model.dynamic_viscosity)
+        SL._shear_layer_viscous_step!(u, op, s.model, s.flow.workspace.two_phase, dt, w.layer, 500)
         @test dot(u, op.inertia, u) < dot(noise, op.inertia, noise)
         @test _momentum(op, u) ≈ _momentum(op, noise) atol = 1.0e-9
     end

@@ -1,21 +1,105 @@
 # Viscous stress of the two phase velocities with the fitted interface layers.
 #
-# With U = Q u the cell velocities of the phases, j_k = t . (U_g - U_l) the jump at
-# segment k and J_k the jump of the layer of segment k for unit traction,
+# With U the phase velocities of the cells, j_k = t . (U_g - U_l) the jump at
+# segment k and J_k the jump of its layer for unit traction, the dissipation is
 #
 #   u' K u = sum_k (len_k / J_k) j_k^2                            interface traction
 #          + sum_S w C_S (t . (U_j - U_i))^2                      layer stress through wet segments
-#          + sum_S w B_S (t . (U_j - U_i) - dX_S j_k / J_k)^2     thin parts follow the profile
 #          + sum_r W_r (e_r R u - sum_k w_rk g_rk j_k / J_k)^2    stress rows of the mesh on the rest
 #
-# C_S is the momentum flux of the layer through the wet segment S per unit
-# difference dX_S of its cell velocities, e_r a strain row of the mesh, R the
-# mass-weighted mixture and g_rk the strain that row r sees in the unit layer. The
-# fitted thicknesses only change positive coefficients: K is symmetric positive
+# C_S is the momentum flux of the layer through the wet segment S between cells i
+# and j per unit difference of its cell velocities, e_r a strain row of the mesh, R
+# the mass-weighted mixture and g_rk the strain that row r sees in the unit layer.
+# The fitted thicknesses only change positive coefficients: K is symmetric positive
 # semidefinite and conserves momentum for any fit. The stresses of a straight
 # Rayleigh layer are exact in every cell and phase, at any slope and thickness.
 # Without confidence in the fit the profile is linear: series resistances between
 # the phase means, the two-fluid scheme of a resolved layer.
+
+"""
+One profile of a segment: thicknesses `D` and `scale`, its traction per unit jump
+times its share. A fit has two: the fitted layer with the confidence as share, and
+a linear profile for the rest.
+"""
+struct _LayerShare
+    D::NTuple{2, Float64}
+    scale::Float64
+end
+
+"Squares `weight * (values . x[slots])^2` in compressed rows over the independent unknowns `x`."
+struct _SquareRows
+    offsets::Vector{Int}
+    slots::Vector{Int}
+    values::Vector{Float64}
+    weights::Vector{Float64}
+end
+_SquareRows() = _SquareRows([1], Int[], Float64[], Float64[])
+
+function _clear!(rows::_SquareRows)
+    resize!(rows.offsets, 1)
+    foreach(empty!, (rows.slots, rows.values, rows.weights))
+    return rows
+end
+@inline _entry!(rows, slot, value) = (push!(rows.slots, slot); push!(rows.values, value); nothing)
+
+"Close the open row; its repeated slots are merged."
+function _close!(rows, weight)
+    first = rows.offsets[end]
+    last = first - 1
+    for k in first:length(rows.slots)
+        slot, value = rows.slots[k], rows.values[k]
+        at = first
+        while at <= last && rows.slots[at] != slot
+            at += 1
+        end
+        if at > last
+            last = at
+            rows.slots[at], rows.values[at] = slot, value
+        else
+            rows.values[at] += value
+        end
+    end
+    resize!(rows.slots, last)
+    resize!(rows.values, last)
+    push!(rows.offsets, last + 1)
+    push!(rows.weights, weight)
+    return
+end
+@inline _entries(rows, r) = rows.offsets[r]:(rows.offsets[r + 1] - 1)
+
+"""
+Viscous operator of one step. `layer` holds the squares of the fitted layers and
+`near` the stress rows of the mesh around the interface; the other stress rows, with
+their weight in `weights`, act on faces with a single velocity, `trace`.
+"""
+struct LayerStress
+    shares::Vector{_LayerShare}
+    offsets::Vector{Int}            # shares of fit k: offsets[k]:(offsets[k + 1] - 1)
+    partner::Matrix{Int}            # cell that carries the stress of a thin part
+    own::Matrix{Float64}            # share of it that stays
+    unit::Matrix{NTuple{2, Float64}}    # unit layers in a cell part for the fit `fresh`
+    fresh::Matrix{Int}
+    layer::_SquareRows
+    near::_SquareRows
+    column::Vector{Int}             # independent unknown of every slot, 0: dry
+    trace::Vector{Int}              # unknown of a face with a single velocity
+    cell::BitVector                 # cells that enter the mixture with their velocity
+    weights::Vector{Float64}
+    face::Vector{Float64}
+    strain::Vector{Float64}
+    views::Vector{Tuple{Int, Int, Float64, Float64}}    # row, fit, weight, strain of its layer
+    seen::Vector{Int}
+    stamp::Vector{Int}
+    value::Vector{Float64}
+    vectors::NTuple{7, Vector{Float64}}
+end
+LayerStress(nc = 0) = LayerStress(
+    _LayerShare[], Int[], zeros(Int, nc, 2), ones(nc, 2), fill((0.0, 0.0), nc, 2), zeros(Int, nc, 2),
+    _SquareRows(), _SquareRows(), Int[], Int[], falses(nc), Float64[], Float64[], Float64[],
+    Tuple{Int, Int, Float64, Float64}[], Int[], Int[], Float64[], ntuple(_ -> Float64[], 7)
+)
+
+# ---------------------------------------------------------------- profile
 
 "Mean thickness over a step: gives the exact mean traction of a Rayleigh layer that starts at `D`."
 @inline _layer_mid(D, nu, dt) = (D + sqrt(D^2 + 4nu * dt)) / 2
@@ -32,281 +116,450 @@ end
 @inline _unit_layer(D, mu, p, za, zb) =
     (p == 1 ? -1.0 : 1.0) * sqrt(pi) / 2 * D[p] / mu[p] * _erf_mean(za / D[p], zb / D[p])
 
-"Tangential part of the cell velocity `Q u` of the unit layer of `fit` in cell `c`, phase `p`."
-function _unit_layer_cell(s, Qt, fit, D, mu, c, p)
-    n = length(s.mesh.faces)
-    tangent = layer_tangent(fit)
+"All profiles of a fit in that average."
+@inline function _unit_layer(shares::AbstractVector, mu, p, za, zb)
     x = 0.0
-    for e in 1:2, k in nzrange(Qt, _aperture_row(c, p, e))
-        i = rowvals(Qt)[k]
-        x += tangent[e] * nonzeros(Qt)[k] * tangent[s.mesh.faces[mod1(i, n)].axis] *
-            _unit_layer(D, mu, p, layer_range(s, fit, i)...)
+    for share in shares
+        x += share.scale * _unit_layer(share.D, mu, p, za, zb)
     end
     return x
 end
 
-"""
-One profile of a segment: thicknesses `D` and its `share` per unit traction jump,
-`share / J`. A fit has two, the fitted layer with its confidence and a linear
-profile for the remainder.
-"""
-struct _LayerShare
-    fit::Int
-    D::NTuple{2, Float64}
-    scale::Float64
+# ---------------------------------------------------------------- cell velocities
+
+# Traction on a thin part would reach its phase through faces of very different
+# aperture where the interface crosses a grid line. A part below a tenth of a cell
+# therefore hands its stress, gradually, to its thickest neighbour of the same
+# phase: it enters all differences with the velocity of that neighbour.
+function _layer_support!(w, s)
+    n = length(s.mesh.faces)
+    (; partner, own) = w
+    for p in 1:2, c in axes(partner, 1)
+        partner[c, p], own[c, p] = c, s.V[c, p]
+    end
+    for p in 1:2, f in 1:n
+        a = s.apertures[f + (p - 1) * n]
+        a > 0 || continue
+        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        for (c, other) in ((i, j), (j, i))
+            a * s.V[other, p] > own[c, p] || continue
+            partner[c, p], own[c, p] = other, a * s.V[other, p]
+        end
+    end
+    for p in 1:2, c in axes(partner, 1)
+        x = 10s.V[c, p] / s.topology.spacing[c]^2
+        own[c, p] = 0 < x < 1 && partner[c, p] != c ? x^2 * (3 - 2x) : 1.0
+    end
+    return
 end
 
-function _layer_shares!(shares, s, Qt, fits, mu, nu, dt)
-    empty!(shares)
+"Rows of the reconstruction and their shares in component `d` of the velocity of phase `p` in cell `c`."
+@inline function _cell_rows(w, c, p, d)
+    own = w.own[c, p]
+    return ((_aperture_row(c, p, d), own), (_aperture_row(w.partner[c, p], p, d), 1 - own))
+end
+
+"Unit layers of `fit` in cell `c`, phase `p`: tangential velocity of the cell for each of its shares."
+function _unit_layer_cell(w, s, Qt, k, fit, mu, c, p)
+    w.fresh[c, p] == k && return w.unit[c, p]
+    n, tangent = length(s.mesh.faces), layer_tangent(fit)
+    shares = view(w.shares, _fit_shares(w, k))
+    x = (0.0, 0.0)
+    for d in 1:2, (q, share) in _cell_rows(w, c, p, d)
+        iszero(share * tangent[d]) && continue
+        for e in nzrange(Qt, q)
+            i = rowvals(Qt)[e]
+            v = share * tangent[d] * nonzeros(Qt)[e] * tangent[s.mesh.faces[mod1(i, n)].axis]
+            iszero(v) && continue
+            range = layer_range(s, fit, i)
+            x = ntuple(m -> m <= length(shares) ? x[m] + v * _unit_layer(shares[m].D, mu, p, range...) : 0.0, 2)
+        end
+    end
+    w.fresh[c, p] = k
+    return w.unit[c, p] = x
+end
+@inline _fit_shares(w, k) = w.offsets[k]:(w.offsets[k + 1] - 1)
+
+"Entries of `x t . U` for the velocity of phase `p` in cell `c`."
+@inline function _tangential!(rows, w, Qt, tangent, c, p, x)
+    for d in 1:2, (q, share) in _cell_rows(w, c, p, d)
+        v = x * share * tangent[d]
+        iszero(v) && continue
+        for e in nzrange(Qt, q)
+            _entry!(rows, w.column[rowvals(Qt)[e]], v * nonzeros(Qt)[e])
+        end
+    end
+    return
+end
+@inline function _jump!(rows, w, Qt, fit, x)
+    _tangential!(rows, w, Qt, layer_tangent(fit), fit.cells[2], 2, x)
+    return _tangential!(rows, w, Qt, layer_tangent(fit), fit.cells[1], 1, -x)
+end
+
+# ---------------------------------------------------------------- squares
+
+function _layer_shares!(w, s, Qt, fits, mu, nu, dt)
+    empty!(w.shares)
+    push!(empty!(w.offsets), 1)
     for (k, fit) in pairs(fits)
         far = 1.0e4 * maximum(c -> s.topology.spacing[c], fit.cells)
         thin = ntuple(p -> _layer_mid(fit.thickness[p], nu[p], dt), 2)
-        for (D, share) in ((thin, fit.confidence), ((far, far), 1 - fit.confidence))
-            share > 0 || continue
-            J = _unit_layer_cell(s, Qt, fit, D, mu, fit.cells[2], 2) -
-                _unit_layer_cell(s, Qt, fit, D, mu, fit.cells[1], 1)
-            J > 0 && push!(shares, _LayerShare(k, D, share / J))
+        first = length(w.shares) + 1
+        push!(w.shares, _LayerShare(thin, fit.confidence), _LayerShare((far, far), 1 - fit.confidence))
+        push!(w.offsets, first + 2)
+        gas = _unit_layer_cell(w, s, Qt, k, fit, mu, fit.cells[2], 2)
+        liquid = _unit_layer_cell(w, s, Qt, k, fit, mu, fit.cells[1], 1)
+        for m in 1:2
+            share, jump = w.shares[first + m - 1], gas[m] - liquid[m]
+            w.shares[first + m - 1] = _LayerShare(share.D, jump > 0 ? share.scale / jump : 0.0)
         end
     end
-    return shares
+    return
 end
 
-# The stress must reach the bulk of the phase where it acts. The faces of a thin
-# part share its momentum in proportion to their apertures, however small these
-# are, so its velocity is replaced by the one of the thick neighbour of the same
-# phase, gradually below half a cell.
-function _layer_support(s)
-    n, nc = length(s.mesh.faces), size(s.V, 1)
-    partner, best = zeros(Int, nc, 2), copy(s.V)
-    for p in 1:2, f in 1:n
-        a = s.apertures[f + (p - 1) * n]
-        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-        for (c, other) in ((i, j), (j, i))
-            a * s.V[other, p] > best[c, p] || continue
-            partner[c, p], best[c, p] = other, a * s.V[other, p]
-        end
-    end
-    I, J, V = collect(1:4nc), collect(1:4nc), ones(4nc)
-    for p in 1:2, c in 1:nc
-        x = 2s.V[c, p] / s.topology.spacing[c]^2
-        0 < x < 1 && partner[c, p] > 0 || continue
-        own = x^2 * (3 - 2x)
-        for d in 1:2
-            q = _aperture_row(c, p, d)
-            V[q] = own
-            push!(I, _aperture_row(partner[c, p], p, d)); push!(J, q); push!(V, 1 - own)
-        end
-    end
-    return sparse(I, J, V, 4nc, 4nc)
-end
-
-# Mixture trace of the stress rows. Next to the interface the momentum of the
-# scheme sits in the cells (the inertia is not diagonal there), so a uniform force
-# accelerates uniformly only if the trace averages cell velocities.
-function _layer_mixture(s, Qt)
-    n, nc = length(s.mesh.faces), size(s.V, 1)
-    near = falses(nc)
-    for c in 1:nc
-        near[c] = s.V[c, 1] > 0 && s.V[c, 2] > 0
-    end
-    for f in 1:n
-        s.apertures[f] > 0 && s.apertures[n + f] > 0 || continue
-        near[s.topology.face_cells[1, f]] = near[s.topology.face_cells[2, f]] = true
-    end
-    I, J, V = Int[], Int[], Float64[]
-    for f in 1:n
-        axis = s.mesh.faces[f].axis
-        start, total = length(V), 0.0
-        for e in 1:2, p in 1:2
-            c = s.topology.face_cells[e, f]
-            m = s.density[p] * s.V[c, p]
-            m > 0 || continue
-            if near[c]
-                row = nzrange(Qt, _aperture_row(c, p, axis))
-                isempty(row) && continue
-                for k in row
-                    push!(I, f); push!(J, rowvals(Qt)[k]); push!(V, m * nonzeros(Qt)[k])
-                end
-            else
-                slot = f + (p - 1) * n
-                s.apertures[slot] > 0 || continue
-                push!(I, f); push!(J, slot); push!(V, m)
-            end
-            total += m
-        end
-        for k in (start + 1):length(V)
-            V[k] /= total
-        end
-    end
-    return sparse(I, J, V, n, 2n)
-end
-
-"Matrix of the viscous dissipation on the independent wet slots of `op`."
-function _layer_viscous_matrix(op, model, diffusion, layer, u, dt; tie = false, rest = true)
-    s = op.s
-    n = length(s.mesh.faces)
-    mu, rho = model.dynamic_viscosity, model.density
-    nu = mu ./ rho
-    shear_layers!(layer, s, model.interface, u, rho, mu)
-    Qt = layer.gather * _layer_support(s)
-    fits = layer.fits
-    shares = _layer_shares!(_LayerShare[], s, Qt, fits, mu, nu, dt)
-    of = [Int[] for _ in fits]
-    for (m, share) in pairs(shares)
-        push!(of[share.fit], m)
-    end
-    I, J, V, W = Int[], Int[], Float64[], Float64[]
-    function tangential!(row, tangent, c, p, x)
-        for e in 1:2, k in nzrange(Qt, _aperture_row(c, p, e))
-            push!(I, row); push!(J, rowvals(Qt)[k]); push!(V, x * tangent[e] * nonzeros(Qt)[k])
-        end
-        return
-    end
-    function jump!(row, fit, x)
-        tangential!(row, layer_tangent(fit), fit.cells[2], 2, x)
-        return tangential!(row, layer_tangent(fit), fit.cells[1], 1, -x)
-    end
-    # The first rows are the jumps j_k.
-    for (k, fit) in pairs(fits)
-        push!(W, fit.length * sum(m -> shares[m].scale, of[k]; init = 0.0))
-        jump!(k, fit, 1.0)
+# Interface traction and the stress of the layers through the wet segments near them.
+function _layer_squares!(w, s, Qt, layer, mu)
+    rows, n = _clear!(w.layer), length(s.mesh.faces)
+    for (k, fit) in pairs(layer.fits)
+        scale = sum(m -> w.shares[m].scale, _fit_shares(w, k))
+        scale > 0 || continue
+        _jump!(rows, w, Qt, fit, 1.0)
+        _close!(rows, fit.length * scale)
     end
     for t in layer.traces
-        fit = fits[t.fit]
+        fit = layer.fits[t.fit]
         f, p = mod1(t.slot, n), cld(t.slot, n)
-        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-        a, b = s.V[i, p], s.V[j, p]
-        a > 0 && b > 0 || continue
         across = fit.normal[s.mesh.faces[f].axis]
-        wet = s.apertures[t.slot] * s.topology.area[f]
-        stress = slope = total = 0.0
-        for m in of[t.fit]
-            share = shares[m]
-            flux = wet * across * _gauss_mean(t.za / share.D[p], t.zb / share.D[p])
-            difference = _unit_layer_cell(s, Qt, fit, share.D, mu, j, p) -
-                _unit_layer_cell(s, Qt, fit, share.D, mu, i, p)
-            C = flux / difference
-            weight = share.scale
-            total += weight
-            slope += weight * difference
-            0 < C < Inf && (stress += weight * min(C, 4mu[p] * s.apertures[t.slot]))
+        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        s.V[i, p] > 0 && s.V[j, p] > 0 && !iszero(across) || continue
+        h = s.topology.area[f]
+        before = _unit_layer_cell(w, s, Qt, t.fit, fit, mu, i, p)
+        after = _unit_layer_cell(w, s, Qt, t.fit, fit, mu, j, p)
+        stress = total = 0.0
+        for (m, at) in pairs(_fit_shares(w, t.fit))
+            share = w.shares[at]
+            total += share.scale
+            flux = s.apertures[t.slot] * h * across * _gauss_mean(t.za / share.D[p], t.zb / share.D[p])
+            C = flux / (after[m] - before[m])
+            # The profile varies on the scale of its thickness at least.
+            0 < C < Inf && (stress += share.scale * min(C, 4mu[p] * s.apertures[t.slot] * max(1.0, h / share.D[p])))
         end
-        total > 0 || continue
-        if stress > 0
-            push!(W, t.weight * stress / total)
-            tangential!(length(W), layer_tangent(fit), j, p, 1.0)
-            tangential!(length(W), layer_tangent(fit), i, p, -1.0)
-        end
-        # Nothing holds a part much thinner than its neighbour but the profile.
-        ratio = (a + b)^2 / (4a * b)
-        if tie && ratio > 1 + 1.0e-9
-            push!(W, t.weight * mu[p] * wet * abs(across) * 2s.topology.area[f] / (a + b) * (min(ratio, 1.0e3)^2 - 1))
-            tangential!(length(W), layer_tangent(fit), j, p, 1.0)
-            tangential!(length(W), layer_tangent(fit), i, p, -1.0)
-            jump!(length(W), fit, -slope)
-        end
+        stress > 0 || continue
+        _tangential!(rows, w, Qt, layer_tangent(fit), j, p, 1.0)
+        _tangential!(rows, w, Qt, layer_tangent(fit), i, p, -1.0)
+        _close!(rows, t.weight * stress / total)
     end
-    A = sparse(I, J, V, length(W), 2n)
-    K = A' * Diagonal(W) * A
-    if rest
-        E = diffusion.strain * _layer_mixture(s, Qt)
-        if !isempty(fits)
-            G = _layer_row_strain(s, layer, diffusion, E, shares, of, mu)
-            E -= G * A[1:length(fits), :]
-        end
-        K += E' * Diagonal(diffusion.stress_weights) * E
-    end
-    K = op.lift' * K * op.lift
-    return (K + K') / 2
+    return
 end
 
-# Strain of the layers in the stress rows, per unit jump, weighted along the
-# segment like the traces of the faces and faded with the distance.
-function _layer_row_strain(s, layer, diffusion, E, shares, of, mu)
-    mesh = s.mesh
+# ---------------------------------------------------------------- stress rows of the mesh
+
+# Next to the interface the momentum of the scheme sits in the cells (the inertia is
+# not diagonal there): a uniform force accelerates uniformly only if the mixture
+# averages cell velocities. Elsewhere the mixture is the face value itself.
+function _layer_columns!(w, op)
+    s, (; column, trace, cell) = op.s, w
+    n = length(s.mesh.faces)
+    fill!(resize!(column, 2n), 0)
+    for j in axes(op.lift, 2), k in nzrange(op.lift, j)
+        column[rowvals(op.lift)[k]] = j
+    end
+    for c in eachindex(cell)
+        cell[c] = s.V[c, 1] > 0 && s.V[c, 2] > 0
+    end
+    for f in 1:n
+        column[f] > 0 && column[n + f] > 0 && column[f] != column[n + f] || continue
+        cell[s.topology.face_cells[1, f]] = cell[s.topology.face_cells[2, f]] = true
+    end
+    resize!(trace, n)
+    for f in 1:n
+        near = cell[s.topology.face_cells[1, f]] || cell[s.topology.face_cells[2, f]]
+        trace[f] = near ? 0 : max(column[f], column[n + f])
+    end
+    return
+end
+
+"Call `visit(slot, weight)` for the terms of the mixture velocity on face `f`; `pass` 1 returns their mass."
+@inline function _mixture_terms(visit, w, s, Qt, f, pass)
+    n, axis = length(s.mesh.faces), s.mesh.faces[f].axis
+    mass = 0.0
+    for e in 1:2, p in 1:2
+        c = s.topology.face_cells[e, f]
+        m = s.density[p] * s.V[c, p]
+        m > 0 || continue
+        slot = f + (p - 1) * n
+        if w.cell[c]
+            rows = _cell_rows(w, c, p, axis)
+            all(row -> iszero(row[2]) || isempty(nzrange(Qt, row[1])), rows) && continue
+            mass += m
+            pass == 1 && continue
+            for (q, share) in rows
+                iszero(share) && continue
+                for k in nzrange(Qt, q)
+                    visit(rowvals(Qt)[k], m * share * nonzeros(Qt)[k])
+                end
+            end
+        elseif s.apertures[slot] > 0
+            mass += m
+            pass == 1 || visit(slot, m)
+        end
+    end
+    return mass
+end
+
+"Entries of `x R u` for the mixture velocity on face `f`."
+function _mixture!(rows, w, s, Qt, f, x)
+    w.trace[f] > 0 && return _entry!(rows, w.trace[f], x)
+    mass = _mixture_terms((_, _) -> nothing, w, s, Qt, f, 1)
+    mass > 0 && _mixture_terms((slot, m) -> _entry!(rows, w.column[slot], x * m / mass), w, s, Qt, f, 2)
+    return
+end
+
+"Mixture velocity on face `f` of the layers `shares` of `fit` per unit jump."
+function _mixture_layer(w, s, Qt, f, fit, shares, mu)
+    n, tangent = length(s.mesh.faces), layer_tangent(fit)
+    function value(slot)
+        t = tangent[s.mesh.faces[mod1(slot, n)].axis]
+        return iszero(t) ? 0.0 : t * _unit_layer(shares, mu, cld(slot, n), layer_range(s, fit, slot)...)
+    end
+    w.trace[f] > 0 && return value(s.apertures[f] > 0 ? f : n + f)
+    sum = Ref(0.0)
+    mass = _mixture_terms((slot, m) -> (sum[] += m * value(slot); nothing), w, s, Qt, f, 2)
+    return mass > 0 ? sum[] / mass : 0.0
+end
+
+"Location of stress row `q`: cell centre for normal rows, mean of the faces for shear rows."
+function _stress_location(mesh, nc, strain_transpose, q)
+    if q <= 2nc
+        ref = _layer_cell_ref(mesh, cld(q, 2))
+        return cellcenter(mesh, ref.block, ref.i, ref.j)
+    end
+    entries = nzrange(strain_transpose, q)
+    origin = mesh.faces[rowvals(strain_transpose)[first(entries)]].center
+    dx = dy = 0.0
+    for k in entries
+        d = _layer_offset(mesh, mesh.faces[rowvals(strain_transpose)[k]].center, origin)
+        dx += d[1]; dy += d[2]
+    end
+    return origin[1] + dx / length(entries), origin[2] + dy / length(entries)
+end
+
+# Stress rows that see a layer or a mixture of cell velocities. The strain of the
+# layers is weighted along the segments like the traces of the faces and faded with
+# the distance.
+function _near_squares!(w, s, Qt, layer, diffusion, mu)
+    rows, mesh = _clear!(w.near), s.mesh
     n, nc = length(mesh.faces), size(s.V, 1)
-    Et, St = copy(transpose(E)), diffusion.strain_transpose
-    h = minimum(s.topology.spacing)
-    counts = ntuple(d -> round(Int, mesh.extent[d] / h), 2)
-    key(x) = ntuple(d -> mod(floor(Int, (x[d] - mesh.origin[d]) / h), counts[d]), 2)
-    buckets = Dict{NTuple{2, Int}, Vector{Int}}()
-    for (k, fit) in pairs(layer.fits)
-        isempty(of[k]) || push!(get!(() -> Int[], buckets, key(fit.point)), k)
-    end
-    function location(q)
-        if q <= 2nc
-            ref = _layer_cell_ref(mesh, cld(q, 2))
-            return cellcenter(mesh, ref.block, ref.i, ref.j)
-        end
-        faces = rowvals(St)[nzrange(St, q)]
-        o = mesh.faces[first(faces)].center
-        x = y = 0.0
-        for f in faces
-            d = _layer_offset(mesh, mesh.faces[f].center, o)
-            x += d[1]; y += d[2]
-        end
-        return o[1] + x / length(faces), o[2] + y / length(faces)
-    end
-    I, J, V = Int[], Int[], Float64[]
-    found, weight, reach = Int[], Float64[], Float64[]
-    for q in axes(St, 2)
-        isempty(nzrange(St, q)) && continue
-        x = location(q)
-        b = key(x)
-        empty!(found); empty!(weight); empty!(reach)
-        for di in -4:4, dj in -4:4
-            for k in get(buckets, (mod(b[1] + di, counts[1]), mod(b[2] + dj, counts[2])), ())
-                fit = layer.fits[k]
-                d, t = _layer_offset(mesh, x, fit.point), layer_tangent(fit)
-                r = _layer_reach(abs(fit.normal[1] * d[1] + fit.normal[2] * d[2]) / h)
-                w = fit.length * _layer_window((t[1] * d[1] + t[2] * d[2]) / h) * r^2
-                w > 1.0e-14h || continue
-                push!(found, k); push!(weight, w); push!(reach, r)
-            end
-        end
-        total = sum(weight; init = 0.0)
-        for (m, k) in pairs(found)
-            fit = layer.fits[k]
-            t = layer_tangent(fit)
+    (; strain, strain_transpose, stress_weights) = diffusion
+    weights = copyto!(resize!(w.weights, length(stress_weights)), stress_weights)
+    views = empty!(w.views)
+    seen, stamp = fill!(resize!(w.seen, length(weights)), 0), fill!(resize!(w.stamp, n), 0)
+    value = resize!(w.value, n)
+    for t in layer.traces       # in the order of the fits
+        fit, shares = layer.fits[t.fit], view(w.shares, _fit_shares(w, t.fit))
+        h, tangent = s.topology.spacing[fit.cells[1]], layer_tangent(fit)
+        for e in nzrange(strain, mod1(t.slot, n))
+            q = rowvals(strain)[e]
+            seen[q] == t.fit && continue
+            seen[q] = t.fit
+            d = _layer_offset(mesh, _stress_location(mesh, nc, strain_transpose, q), fit.point)
+            reach = _layer_reach(abs(fit.normal[1] * d[1] + fit.normal[2] * d[2]) / h)
+            weight = fit.length * _layer_window((tangent[1] * d[1] + tangent[2] * d[2]) / h) * reach^2
+            weight > 1.0e-14h || continue
             g = 0.0
-            for r in nzrange(Et, q)
-                i = rowvals(Et)[r]
-                range = layer_range(s, fit, i)
-                x = sum(m -> shares[m].scale * _unit_layer(shares[m].D, mu, cld(i, n), range...), of[k])
-                g += nonzeros(Et)[r] * t[mesh.faces[mod1(i, n)].axis] * x
+            for k in nzrange(strain_transpose, q)
+                f = rowvals(strain_transpose)[k]
+                if stamp[f] != t.fit
+                    stamp[f] = t.fit
+                    value[f] = _mixture_layer(w, s, Qt, f, fit, shares, mu)
+                end
+                g += nonzeros(strain_transpose)[k] * value[f]
             end
-            iszero(g) && continue
-            push!(I, q); push!(J, k); push!(V, weight[m] / total * reach[m] * g)
+            push!(views, (q, t.fit, weight, reach * g))
         end
     end
-    return sparse(I, J, V, size(E, 1), length(layer.fits))
+    for f in 1:n
+        w.trace[f] == 0 || continue
+        for e in nzrange(strain, f)
+            q = rowvals(strain)[e]
+            seen[q] == -1 && continue
+            seen[q] = -1
+            push!(views, (q, 0, 0.0, 0.0))
+        end
+    end
+    sort!(views)
+    at = 1
+    while at <= length(views)
+        q, total, stop = views[at][1], 0.0, at
+        while stop <= length(views) && views[stop][1] == q
+            total += views[stop][3]
+            stop += 1
+        end
+        for k in nzrange(strain_transpose, q)
+            _mixture!(rows, w, s, Qt, rowvals(strain_transpose)[k], nonzeros(strain_transpose)[k])
+        end
+        for m in at:(stop - 1)
+            _, k, weight, g = views[m]
+            iszero(weight * g) || _jump!(rows, w, Qt, layer.fits[k], -weight / total * g)
+        end
+        _close!(rows, stress_weights[q])
+        weights[q] = 0.0
+        at = stop
+    end
+    return
 end
 
-function _shear_layer_viscous_step!(u, op, model, phase, dt, layer, work, limit)
+"Viscous operator `w` for the layers fitted to the velocity on the geometry of `op`."
+function _layer_stress!(w::LayerStress, op, model, diffusion, layer, dt)
+    s, Qt = op.s, layer.gather
+    mu, rho = model.dynamic_viscosity, model.density
+    fill!(w.fresh, 0)
+    _layer_support!(w, s)
+    _layer_columns!(w, op)
+    _layer_shares!(w, s, Qt, layer.fits, mu, mu ./ rho, dt)
+    _layer_squares!(w, s, Qt, layer, mu)
+    _near_squares!(w, s, Qt, layer, diffusion, mu)
+    return w
+end
+
+# ---------------------------------------------------------------- step
+
+"The matrix `mass + shift K` with the viscous operator K of `stress`."
+struct _LayerViscous{D}
+    mass::SparseMatrixCSC{Float64, Int}
+    stress::LayerStress
+    diffusion::D
+    shift::Float64
+end
+
+"Add `a K x` to `y`."
+function _layer_stress_add!(y, w::LayerStress, diffusion, x, a)
+    (; trace, weights) = w
+    face, strain = resize!(w.face, length(trace)), resize!(w.strain, length(weights))
+    @inbounds for f in eachindex(face)
+        face[f] = trace[f] > 0 ? x[trace[f]] : 0.0
+    end
+    mul!(strain, diffusion.strain, face)
+    strain .*= weights
+    mul!(face, diffusion.strain_transpose, strain)
+    @inbounds for f in eachindex(face)
+        trace[f] > 0 && (y[trace[f]] += a * face[f])
+    end
+    for rows in (w.layer, w.near)
+        @inbounds for r in eachindex(rows.weights)
+            v = 0.0
+            for k in _entries(rows, r)
+                v += rows.values[k] * x[rows.slots[k]]
+            end
+            v *= a * rows.weights[r]
+            for k in _entries(rows, r)
+                y[rows.slots[k]] += rows.values[k] * v
+            end
+        end
+    end
+    return y
+end
+
+mul!(y, A::_LayerViscous, x) = _layer_stress_add!(mul!(y, A.mass, x), A.stress, A.diffusion, x, A.shift)
+
+# Block Jacobi: the coupled inertia with the squares of the layers that are stiff
+# against it exactly, everything else by its diagonal.
+function _layer_block(A::_LayerViscous)
+    (; layer, near, trace, weights) = A.stress
+    M, strain = A.mass, A.diffusion.strain
+    n = size(M, 1)
+    diagonal, coupled = zeros(n), falses(n)
+    for j in 1:n, k in nzrange(M, j)
+        rowvals(M)[k] == j ? (diagonal[j] = nonzeros(M)[k]) : (coupled[j] = true)
+    end
+    for f in eachindex(trace)
+        trace[f] > 0 || continue
+        for k in nzrange(strain, f)
+            diagonal[trace[f]] += A.shift * weights[rowvals(strain)[k]] * nonzeros(strain)[k]^2
+        end
+    end
+    for r in eachindex(near.weights), k in _entries(near, r)
+        diagonal[near.slots[k]] += A.shift * near.weights[r] * near.values[k]^2
+    end
+    stiff = falses(length(layer.weights))
+    for r in eachindex(stiff)
+        square(k) = A.shift * layer.weights[r] * layer.values[k]^2
+        stiff[r] = any(k -> square(k) > 0.05diagonal[layer.slots[k]], _entries(layer, r))
+        for k in _entries(layer, r)
+            stiff[r] ? (coupled[layer.slots[k]] = true) : (diagonal[layer.slots[k]] += square(k))
+        end
+    end
+    band = findall(coupled)
+    index = zeros(Int, n)
+    index[band] = eachindex(band)
+    I, J, V = Int[], Int[], Float64[]
+    add!(i, j, v) = i <= j && (push!(I, i); push!(J, j); push!(V, v))
+    for j in band
+        add!(index[j], index[j], diagonal[j])
+        for k in nzrange(M, j)
+            i = rowvals(M)[k]
+            i == j || add!(index[i], index[j], nonzeros(M)[k])
+        end
+    end
+    for r in findall(stiff), k in _entries(layer, r), l in _entries(layer, r)
+        v = A.shift * layer.weights[r] * layer.values[k] * layer.values[l]
+        add!(index[layer.slots[k]], index[layer.slots[l]], v)
+    end
+    block = cholesky(Symmetric(sparse(I, J, V, length(band), length(band))))
+    diagonal[band] .= 1.0
+    return _WetBlock(diagonal, band, block, zeros(length(band)), zeros(length(band)))
+end
+
+# Conjugate gradients from zero. The residual is measured in the norm of the
+# preconditioner `B`: light parts count as much as heavy ones.
+function _layer_solve!(x, A, B, b, stats, tolerance, limit)
+    r, z, p, q = map(v -> resize!(v, length(b)), A.stress.vectors[1:4])
+    fill!(x, 0.0)
+    ldiv!(z, B, copyto!(r, b))
+    copyto!(p, z)
+    start = square = dot(r, z)
+    while square > tolerance^2 * start && stats.cycles < limit
+        mul!(q, A, p)
+        step = square / dot(p, q)
+        @. x += step * p
+        @. r -= step * q
+        ldiv!(z, B, r)
+        previous, square = square, dot(r, z)
+        @. p = z + square / previous * p
+        stats.cycles += 1
+    end
+    stats.converged = square <= tolerance^2 * start
+    stats.initial_l2 = norm(b)
+    stats.initial_linf = stats.residual_scale = norm(b, Inf)
+    stats.final_l2 = norm(r)
+    stats.final_linf = norm(r, Inf)
+    stats.target_linf = tolerance * stats.residual_scale
+    stats.converged || error(_solver_failure_message("shear layer diffusion", stats, tolerance))
+    return x
+end
+
+"Viscous step for the velocity `u` with the layers fitted to it on the geometry of `op`."
+function _shear_layer_viscous_step!(u, op, model, phase, dt, layer, limit)
     diffusion = _update_dynamic_viscosity!(phase.diffusion, model.interface, model.dynamic_viscosity)
-    stats = phase.diffusion_solver.stats
-    K = _layer_viscous_matrix(op, model, diffusion, layer, u, dt)
-    # Two-stage SDIRK, second order and L-stable: thin parts relax to their
-    # neighbours in much less than a step and must not ring.
+    nc = size(op.s.V, 1)
+    size(layer.stress.own, 1) == nc || (layer.stress = LayerStress(nc))
+    w = _layer_stress!(layer.stress, op, model, diffusion, layer, dt)
+    # Two stages with one matrix: second order like the midpoint rule, but thin parts
+    # relax to their neighbours in much less than a step and must not ring (L-stable).
     g = 1 - 1 / sqrt(2)
-    A = Symmetric(op.M + (g * dt) * K)
-    factor = cholesky(A)
+    A = _LayerViscous(op.M, w, diffusion, g * dt)
+    B = _layer_block(A)
+    stats = phase.diffusion_solver.stats
+    stats.method = :cg
+    stats.preconditioner = :block_jacobi
+    stats.cycles = 0
     x = u[op.slots]
-    stress = K * x
-    first_stage = x - factor \ (g * dt * stress)
-    rhs = -g * dt * stress - (1 - g) * dt * (K * first_stage)
-    delta = factor \ rhs
-    stats.method = :cholesky
-    stats.preconditioner = :none
-    stats.cycles = 1
-    stats.initial_l2 = norm(rhs)
-    stats.initial_linf = stats.residual_scale = norm(rhs, Inf)
-    residual = mul!(rhs, A, delta, -1.0, 1.0)
-    stats.final_l2 = norm(residual)
-    stats.final_linf = norm(residual, Inf)
-    stats.target_linf = sqrt(eps()) * stats.residual_scale
-    stats.converged = stats.final_linf <= stats.target_linf
-    stats.converged || error(_solver_failure_message("shear layer diffusion", stats, sqrt(eps())))
-    x .+= delta
+    first_stage, second_stage, rhs = map(v -> resize!(v, length(x)), w.vectors[5:7])
+    _layer_stress_add!(fill!(rhs, 0.0), w, diffusion, x, -1.0)
+    _layer_solve!(first_stage, A, B, rhs, stats, 1.0e-12, limit)
+    @. second_stage = x + (1 - g) * dt * first_stage
+    _layer_stress_add!(fill!(rhs, 0.0), w, diffusion, second_stage, -1.0)
+    _layer_solve!(second_stage, A, B, rhs, stats, 1.0e-12, limit)
+    @. x += dt * ((1 - g) * first_stage + g * second_stage)
     return mul!(u, op.lift, x)
 end
