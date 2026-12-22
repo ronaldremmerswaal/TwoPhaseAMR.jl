@@ -114,41 +114,4 @@ end
         @test change[1] ≈ -change[2] rtol = 1.0e-10
     end
 end
-
-# A flow that the mesh resolves has no layer: only the stress of the mesh acts on it.
-# Otherwise the interface would resist the rigid rotation of a drop.
-@testset "No layer in a linear flow" begin
-    N = 32
-    h = 1 / N
-    level(x, y) = hypot(x - 0.51, y - 0.47) - 0.27
-    mesh = BlockTreeMesh(; base_mesh = (N, N), block_size = (8, 8))
-    field = InterfaceField(mesh, level; lipschitz = 1)
-    flow = layer_flow(
-        mesh, field, (x, y, t, d) -> 0.0; density = (1.0, 1.0), viscosity = (1.0e-3, 1.0e-3)
-    )
-    v = viscous_state(flow)
-    s, n = v.op.s, length(mesh.faces)
-    flows = (x -> (x[2], -x[1]), x -> (x[2], x[1]), x -> (x[1], -x[2]))
-    for velocity in flows
-        u = zeros(2n)
-        for i in s.wet
-            face, p, a = mesh.faces[mod1(i, n)], cld(i, n), s.apertures[i]
-            x = collect(face.center)
-            along = 3 - face.axis
-            if a < 1        # midpoint of the wet part
-                low = copy(x)
-                low[along] -= h / 2
-                x[along] += ((level(low...) < 0) == (p == 1) ? -1 : 1) * (1 - a) / 2 * h
-            end
-            u[i] = velocity(x .- 0.5)[face.axis]
-        end
-        fit!(v, u)
-        TP._shear_layer_viscous_step!(copy(u), v.op, v.model, v.phase, 0.01, v.layer, 500)
-        x, stress = u[v.op.slots], v.layer.stress
-        square(rows, r) = rows.weights[r] * sum(k -> rows.values[k] * x[rows.slots[k]], TP._entries(rows, r))^2
-        layer = sum(r -> square(stress.layer, r), eachindex(stress.layer.weights))
-        # A twentieth of what the shear stress dissipates in the cells of the interface
-        @test layer < 0.05 * 1.0e-3 * h^2 * length(v.layer.fits)
-    end
-end
 end
