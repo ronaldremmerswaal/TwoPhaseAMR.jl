@@ -127,10 +127,11 @@ function ties!(add!, mesh, topology, apertures, density, inertia = nothing)
 end
 
 """Wet slots below half an aperture, each with a partner of the same phase nearby
-(the donor rule of `ties!`) and a stiffness `(SLIVER / a)^4` per density and cell
-area: `(slot, partner, stiffness)`. A sliver has no velocity of its own: relative
-to its partner it moves with the fitted layer. The power has no threshold, where
-faces of almost equal aperture would be treated differently."""
+(the donor rule of `ties!`) and a stiffness that grows like `(SLIVER / a)^4` from
+zero at one half, per density and cell area: `(slot, partner, stiffness)`. A
+sliver has no velocity of its own: relative to its partner it moves with the
+fitted layer. There must be no threshold, where faces of almost equal aperture
+would be treated differently."""
 function slivers(s)
     n = length(s.mesh.faces)
     pairs = Tuple{Int, Int, Float64}[]
@@ -142,7 +143,7 @@ function slivers(s)
         ring = TP._mimetic_face_ring(s.topology, f, s.mesh.faces[f].axis)
         larger(g) = g > 0 && s.apertures[slot(g)] > a
         j = TP._mimetic_donor(s.topology, s.mesh, ring, slot, larger, s.apertures)
-        j == 0 || push!(pairs, (i, j, min(SLIVER / a, 30.0)^4 * s.density[p] * s.topology.area[f]^2))
+        j == 0 || push!(pairs, (i, j, (min(SLIVER / a, 30.0)^4 - (2 * SLIVER)^4) * s.density[p] * s.topology.area[f]^2))
     end
     return pairs
 end
@@ -312,7 +313,10 @@ end
 # moments use R = N and the orthogonal normal projection P = N G⁺ N'.
 # The resulting block is P + (I-P)/2, also for oblique solid edges. With the
 # wet `lengths` L of the sides use R = L N instead and the block R G⁺ R' +
-# (L - R G⁺ R')/2: a side of vanishing length then has vanishing inertia.
+# (L - R G⁺ R')/2: a side of vanishing length then has vanishing inertia. This
+# is also the block of a cell whose apertures do not match its moments, seen
+# from Q = G⁻¹R': the weights of its faces add up to one, and for a straight
+# interface their magnitudes to two at most, but beyond without bound.
 function gram!(B, block, R, sides, m, segments, consistent, lengths = nothing)
     for fit in (false, true)
         !fit && !consistent && continue
@@ -341,6 +345,14 @@ function gram!(B, block, R, sides, m, segments, consistent, lengths = nothing)
             xx, xy, yy = iszero(a) ? 0.0 : inv(a), 0.0, iszero(d) ? 0.0 : inv(d)
         else
             xx, xy, yy = co^2 / λ2, co * si / λ2, si^2 / λ2
+        end
+        if !fit && !isnothing(lengths)
+            wx = wy = 0.0
+            for i in 1:m
+                wx += abs(xx * R[i, 1] + xy * R[i, 2])
+                wy += abs(xy * R[i, 1] + yy * R[i, 2])
+            end
+            max(wx, wy) > 3 && continue
         end
         if fit
             for i in 1:m, j in i:m
