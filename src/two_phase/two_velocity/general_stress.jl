@@ -702,8 +702,10 @@ function _general_edge_slope(q, g)
     isempty(faces) && return nothing
     L = isnothing(field.geometry) ? t.area[g] : t.area[g] * field.geometry.aperture[g]
     isfinite(L) && L > 0 || return nothing
-    X = [ _wrapped_delta(center(j)[d] - x[d], mesh.extent[d], mesh.periodic[d]) / L
-          for j in faces, d in 1:2 ]
+    X = [
+        _wrapped_delta(center(j)[d] - x[d], mesh.extent[d], mesh.periodic[d]) / L
+            for j in faces, d in 1:2
+    ]
     all(isfinite, X) || return nothing
     B = try
         pinv(X)
@@ -821,10 +823,12 @@ function _general_factors(op, model, diffusion)
             replaced[c] && _general_mixed(q, c) && continue
             add!(diffusion.stress_weights[r], Et[:, r], :native, r)
         else
-            w = sum(k -> begin
-                c = rowvals(P)[k]
-                (1 <= c <= nc && replaced[c]) ? 0.0 : nonzeros(P)[k]
-            end, nzrange(P, r); init = 0.0)
+            w = sum(
+                k -> begin
+                    c = rowvals(P)[k]
+                    (1 <= c <= nc && replaced[c]) ? 0.0 : nonzeros(P)[k]
+                end, nzrange(P, r); init = 0.0
+            )
             add!(w * diffusion.stress_weights[r], Et[:, r], :native, r)
         end
     end

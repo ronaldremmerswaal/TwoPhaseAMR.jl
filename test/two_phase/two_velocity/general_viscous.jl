@@ -7,22 +7,28 @@ include(joinpath(@__DIR__, "..", "..", "..", "examples", "17_lgpi", "lgpi.jl"))
 const MU = (1.0e-3, 1.75e-5)
 const RHO = (1000.0, 1.0)
 
-function fixture(n, shape; μ = MU, ρ = RHO, periodic = (false, false),
-                 graded = false, bed = false, paired = false,
-                 coupling = GeneralShear(), boundary = FreeSlip(),
-                 projection = nothing)
-    mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (4, 4),
-                         max_level = Int(graded), periodic)
+function fixture(
+        n, shape; μ = MU, ρ = RHO, periodic = (false, false),
+        graded = false, bed = false, paired = false,
+        coupling = GeneralShear(), boundary = FreeSlip(),
+        projection = nothing
+    )
+    mesh = BlockTreeMesh(;
+        base_mesh = (n, n), block_size = (4, 4),
+        max_level = Int(graded), periodic
+    )
     if graded
         front(x, y) = hypot(x - 0.24, y - 0.32) - 0.13
         tmp = InterfaceField(mesh, front; lipschitz = 1)
-        adapt!(AMRWorkspace(mesh, tmp), InterfaceRefinementIndicator(tmp; level = 1);
-               step = 1, force = true)
+        adapt!(
+            AMRWorkspace(mesh, tmp), InterfaceRefinementIndicator(tmp; level = 1);
+            step = 1, force = true
+        )
     end
     geometry = bed ? GeometryField(
-        mesh, (x, y) -> hypot(x / 0.9, y / 0.14) - 1;
-        lipschitz = 1 / 0.14, atol = 1.0e-8, maxdepth = 28,
-    ) : nothing
+            mesh, (x, y) -> hypot(x / 0.9, y / 0.14) - 1;
+            lipschitz = 1 / 0.14, atol = 1.0e-8, maxdepth = 28,
+        ) : nothing
     field = InterfaceField(mesh, shape; geometry, lipschitz = 2, atol = 1.0e-9, maxdepth = 30)
     physics = TwoPhase(field; density = ρ, dynamic_viscosity = μ, surface_tension = 0.0)
     proj = isnothing(projection) ?
@@ -37,8 +43,10 @@ function fixture(n, shape; μ = MU, ρ = RHO, periodic = (false, false),
     op = TP._aperture_operator!(state)
     d = TP._update_dynamic_viscosity!(phase.diffusion, field, μ)
     q = TP._general_traces(op, model.interface)
-    return (; flow, op, model, phase, state, work = state.projection_workspace.solvers,
-            d, q, mesh, n, μ, ρ)
+    return (;
+        flow, op, model, phase, state, work = state.projection_workspace.solvers,
+        d, q, mesh, n, μ, ρ,
+    )
 end
 
 function sample(fun, c)
@@ -95,8 +103,10 @@ function couette(c, nx, ny, offset = 0.31)
     end
     u0 = c.op.lift * x
     K = TP._aperture_dissipation(c.op, c.model, c.d, u0)
-    native_model = (; interface = c.model.interface, density = c.model.density,
-                      dynamic_viscosity = c.model.dynamic_viscosity, interphase_drag = nothing)
+    native_model = (;
+        interface = c.model.interface, density = c.model.density,
+        dynamic_viscosity = c.model.dynamic_viscosity, interphase_drag = nothing,
+    )
     Kn = TP._aperture_dissipation(c.op, native_model, c.d, u0)
     inside = inside_mask(c)
     force = norm((K * x)[inside], Inf) / (h * maximum(μ))
@@ -124,9 +134,11 @@ function interior_rows(c, F)
     nc = size(s.V, 1)
     h = 1 / c.n
     insidecell = [
-        all(t -> min(t...) > 3h && max(t...) < 1 - 3h,
-            TP.cellcenter(c.mesh, c.q.refs[k].block, c.q.refs[k].i, c.q.refs[k].j))
-        for k in 1:nc
+        all(
+            t -> min(t...) > 3h && max(t...) < 1 - 3h,
+            TP.cellcenter(c.mesh, c.q.refs[k].block, c.q.refs[k].i, c.q.refs[k].j)
+        )
+            for k in 1:nc
     ]
     P = d.stress_interpolation_transpose
     keep = falses(length(F.W))
@@ -152,8 +164,10 @@ end
 
 function bubble(n; paired = false)
     mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (4, 4), periodic = (true, true))
-    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.48, y - 0.52) - 0.24;
-                           lipschitz = 1, atol = 1.0e-9, maxdepth = 30)
+    field = InterfaceField(
+        mesh, (x, y) -> hypot(x - 0.48, y - 0.52) - 0.24;
+        lipschitz = 1, atol = 1.0e-9, maxdepth = 30
+    )
     physics = TwoPhase(field; density = RHO, dynamic_viscosity = MU, surface_tension = 0.0)
     proj = FluxMimeticProjection(; fitted_residual = :geometric, paired_inertia = paired)
     flow = FlowSimulation(
@@ -164,8 +178,10 @@ function bubble(n; paired = false)
     state = TP._two_velocity_flow_workspace!(phase, model)
     op = TP._aperture_operator!(state)
     d = TP._update_dynamic_viscosity!(phase.diffusion, field, MU)
-    return (; flow, op, model, phase, state, work = state.projection_workspace.solvers,
-            d, mesh, n)
+    return (;
+        flow, op, model, phase, state, work = state.projection_workspace.solvers,
+        d, mesh, n,
+    )
 end
 
 function translations(s)
@@ -191,8 +207,10 @@ function paired_invariants(base, op)
     W = Diagonal(m.mass)
     Sb = base.metric.M - base.s.Q' * W * base.s.Q
     residual = norm(m.M - s.Q' * W * s.Q - Sb - δ' * W * δ, Inf) / maximum(m.mass)
-    return (; z, moment, residual, change = norm(δ, Inf),
-            mdiff = norm(m.M - base.metric.M, Inf))
+    return (;
+        z, moment, residual, change = norm(δ, Inf),
+        mdiff = norm(m.M - base.metric.M, Inf),
+    )
 end
 
 function moving_paired(n)
@@ -268,11 +286,15 @@ function lgpi_short()
     adaptation = AMRWorkspace(mesh, interface, geometry, velocity)
     for pass in 1:3
         adapt!(adaptation, refinement; step = pass, force = true).changed || break
-        initialize!(geometry.solid, initial.bathymetry_levelset;
-                    lipschitz = initial.bathymetry_lipschitz, atol = 1.0e-8, maxdepth = 28)
+        initialize!(
+            geometry.solid, initial.bathymetry_levelset;
+            lipschitz = initial.bathymetry_lipschitz, atol = 1.0e-8, maxdepth = 28
+        )
         refresh_geometry!(geometry)
-        initialize!(interface, initial.interface_levelset;
-                    lipschitz = initial.interface_lipschitz, atol = 1.0e-8, maxdepth = 28)
+        initialize!(
+            interface, initial.interface_levelset;
+            lipschitz = initial.interface_lipschitz, atol = 1.0e-8, maxdepth = 28
+        )
         for phase in velocity
             fill!(phase.interior, 0)
             fill!(phase.boundary, 0)
@@ -303,9 +325,11 @@ function lgpi_short()
     finite = all(all(isfinite, interior(flow.pressure, b)) for b in eachindex(mesh.blocks)) &&
         all(all(!isinf, v.interior) && all(!isinf, v.boundary) for v in flow.velocity) &&
         all(all(isfinite, interior(interface, b)) for b in eachindex(mesh.blocks))
-    return (; flow, volume0, volume1, tol, finite,
-            levels = maximum(b.key.level for b in mesh.blocks),
-            refined = any(b -> b.key.level == 2, mesh.blocks))
+    return (;
+        flow, volume0, volume1, tol, finite,
+        levels = maximum(b.key.level for b in mesh.blocks),
+        refined = any(b -> b.key.level == 2, mesh.blocks),
+    )
 end
 
 @testset "General shear Couette and symmetry" begin
@@ -381,8 +405,10 @@ end
         band_general = norm((rbed.K * rbed.x)[band], Inf) / scale
         band_native = norm((rbed.Kn * rbed.x)[band], Inf) / scale
         far_force = norm((rbed.K * rbed.x)[far], Inf) / scale
-        println("general_bed n=$n force=$(rbed.force) native=$(rbed.native) " *
-                "band_gen=$band_general band_nat=$band_native far=$far_force")
+        println(
+            "general_bed n=$n force=$(rbed.force) native=$(rbed.native) " *
+                "band_gen=$band_general band_nat=$band_native far=$far_force"
+        )
         @test isfinite(rbed.force)
         @test rbed.force <= force_bound[n]
         @test band_general <= band_bound[n]
@@ -409,7 +435,7 @@ end
         mid = (x + x1) / 2
         loss = dot(mid, K, mid)
         energy = dot(x, o.M, x) - dot(x1, o.M, x1)
-        println("general_momentum paired=$paired momentum=$(norm(P1-P0,Inf)) loss=$loss energy=$energy")
+        println("general_momentum paired=$paired momentum=$(norm(P1 - P0, Inf)) loss=$loss energy=$energy")
         @test norm(P1 - P0, Inf) <= 1.0e-10 * max(1.0, norm(P0, Inf))
         @test loss > 0
         @test abs(energy - 2 * dt * loss) <= 1.0e-9 * max(energy, 1.0)
@@ -455,8 +481,10 @@ end
 
 @testset "LGPI scale-20 short run with GeneralShear and paired inertia" begin
     run = lgpi_short()
-    println("lgpi_short levels=$(run.levels) refined=$(run.refined) " *
-            "vol0=$(run.volume0) vol1=$(run.volume1) tol=$(run.tol) finite=$(run.finite)")
+    println(
+        "lgpi_short levels=$(run.levels) refined=$(run.refined) " *
+            "vol0=$(run.volume0) vol1=$(run.volume1) tol=$(run.tol) finite=$(run.finite)"
+    )
     @test run.refined
     @test run.finite
     @test abs(run.volume1[1] - run.volume0[1]) <= run.tol

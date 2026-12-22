@@ -58,7 +58,7 @@ end
     @test norm(ones(2nf)' * S, Inf) <= tol
     for p in 1:2
         boost = zeros(2nf)
-        boost[(p - 1) * nf + 1:p * nf] .= 1
+        boost[((p - 1) * nf + 1):(p * nf)] .= 1
         @test norm(S * boost, Inf) <= tol
         @test abs(dot(boost, S * u)) <= tol * norm(u, Inf)
     end
@@ -222,10 +222,14 @@ function variance_amr_fixture()
             TP._variance_face_level(mesh, facej) == level || continue
             (xlo < facei.center[1] < xhi && xlo < facej.center[1] < xhi) || continue
             pi, pj = cld(i, nf), cld(j, nf)
-            ki = (pi, facei.axis,
-                round(Int, facei.center[1] * 1024), round(Int, facei.center[2] * 1024))
-            kj = (pj, facej.axis,
-                round(Int, facej.center[1] * 1024), round(Int, facej.center[2] * 1024))
+            ki = (
+                pi, facei.axis,
+                round(Int, facei.center[1] * 1024), round(Int, facei.center[2] * 1024),
+            )
+            kj = (
+                pj, facej.axis,
+                round(Int, facej.center[1] * 1024), round(Int, facej.center[2] * 1024),
+            )
             ri = get(ref.map, ki, 0)
             rj = get(ref.map, kj, 0)
             (ri > 0 && rj > 0) || continue
@@ -245,8 +249,8 @@ end
     @test any(b -> b.key.level == 1, mesh.blocks)
     @test any(b -> b.key.level == 0, mesh.blocks)
     @test first(TP._mimetic_topology(mesh).spacing) == 1 / 16
-    ncoarse, dcoarse = compare(coarse, 0.10, 0.40, 0)
-    nfine, dfine = compare(fine, 0.60, 0.90, 1)
+    ncoarse, dcoarse = compare(coarse, 0.1, 0.4, 0)
+    nfine, dfine = compare(fine, 0.6, 0.9, 1)
     @test ncoarse > 0
     @test nfine > 0
     scale = max(norm(coarse.S, Inf), norm(fine.S, Inf))

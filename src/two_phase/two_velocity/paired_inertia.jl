@@ -1,5 +1,5 @@
 """
-Density-weighted paired kinetic inertia for [`FluxMimeticProjection`](@ref).
+Density-weighted paired kinetic inertia for [`FluxMimeticProjection`](@ref TwoPhaseAMR.FluxMimeticProjection).
 
 The optional `paired_inertia=true` refinement pairs the two phase traces
 across a split face whose aperture divides the opening.  It adds the
