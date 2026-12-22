@@ -144,11 +144,12 @@ end
         end
         fit!(v, u)
         TP._shear_layer_viscous_step!(copy(u), v.op, v.model, v.phase, 0.01, v.layer, 500)
-        x, stress = u[v.op.slots], v.layer.stress
-        square(rows, r) = rows.weights[r] * sum(k -> rows.values[k] * x[rows.slots[k]], TP._entries(rows, r))^2
-        layer = sum(r -> square(stress.layer, r), eachindex(stress.layer.weights))
+        (; layer, flows) = v.layer.stress
+        x = u[v.op.slots]
+        append!(x, [TP._form(flows, r, x) for r in eachindex(flows.weights)])
+        dissipation = sum(r -> layer.weights[r] * TP._form(layer, r, x)^2, eachindex(layer.weights))
         # A twentieth of what the shear stress dissipates in the cells of the interface
-        @test layer < 0.05 * 1.0e-3 * h^2 * length(v.layer.fits)
+        @test dissipation < 0.05 * 1.0e-3 * h^2 * length(v.layer.fits)
     end
 end
 end
