@@ -277,6 +277,7 @@ include("two_phase/stepping.jl")
 # two_phase/two_velocity
 include("two_phase/two_velocity/stepping.jl")
 include("two_phase/two_velocity/aperture_sources.jl")
+include("two_phase/two_velocity/shear_layer_stress.jl")
 include("two_phase/two_velocity/aperture_stepping.jl")
 # navier_stokes
 include("navier_stokes/independent_step.jl")
