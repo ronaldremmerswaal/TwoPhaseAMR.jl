@@ -318,13 +318,15 @@ function _layer_objective(data, mu, ratio, prior, x, y)
     return value, gx, gy, uI, T / scale, D
 end
 
-# Global scan in one thickness (viscous thickness ratio), then Newton in both.
+# Global scan in one thickness (viscous thickness ratio), then Newton in both. The
+# phase means do not show how thin a layer inside one cell is. It is no thinner than
+# sqrt(4 nu h / |slip|): at least as old as the passage of a cell at the slip velocity.
+# With an infinitesimal slip it is thick, and its stress is left to the mesh.
 function _layer_solve(data, mu, nu, h)
-    S = Su = 0.0
-    for d in data, r in eachindex(d.weight)
-        S += d.weight[r]; Su += d.weight[r] * d.value[r]
-    end
+    sums = map(d -> (sum(d.weight), sum(r -> d.weight[r] * d.value[r], eachindex(d.weight))), data)
+    S, Su = sums[1] .+ sums[2]
     mean = Su / S
+    slip = abs(sums[2][2] / sums[2][1] - sums[1][2] / sums[1][1])
     spread = scale = 0.0
     for d in data, r in eachindex(d.weight)
         spread += d.weight[r] * (d.value[r] - mean)^2
@@ -333,8 +335,8 @@ function _layer_solve(data, mu, nu, h)
     spread > (64eps() * scale)^2 * S || return nothing
     ratio = log(nu[1] / nu[2]) / 2
     prior = 1.0e-3 * spread
-    lo = log(0.02h) + min(0.0, -ratio)
     hi = log(20.0h) + max(0.0, -ratio)
+    lo = min(log(4nu[2] * h / slip) / 2, hi)
     steps = 24
     best, x = Inf, lo
     for i in 0:steps
@@ -362,7 +364,8 @@ function _layer_solve(data, mu, nu, h)
         dx, dy = limit * dx, limit * dy
         accepted = false
         for _ in 1:8
-            x1, y1 = clamp(x + dx, lo, hi), clamp(y + dy, -2.0, 2.0)
+            x1 = clamp(x + dx, lo, hi)
+            y1 = clamp(y + dy, max(-2.0, lo - x1), 2.0)
             trial = _layer_objective(data, mu, ratio, prior, x1, y1)
             if trial[1] <= value
                 accepted = true

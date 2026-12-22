@@ -107,7 +107,7 @@ interface, and the exact change of the liquid.
 """
 function thin_layer_exchange(p, q, offset, ratio)
     N = 16
-    h, D, nu, dt = 1 / N, 0.2 / N, 1.0e-3, 2.0e-3
+    h, D, nu, dt = 1 / N, 0.2 / N, 1.0e-4, 2.0e-2
     mesh = BlockTreeMesh(; base_mesh = (N, N), block_size = (8, 8), periodic = (true, true))
     tangent = (q, p) ./ hypot(p, q)
     # Liquid in every other half of the bands q y - p x = constant.
