@@ -429,7 +429,7 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
     mul!(resize!(work.velocity, 4nc), s.Q, u)
     nu = viscosity ./ density
     id = 0
-    function segment!(point, normal, chord, seed)
+    function segment!(point, normal, chord, seed, traced = true)
         id += 1
         _layer_cells!(work, s, (; point, normal), seed, id)
         _layer_data!(work, s, field, Qt, (; point, normal)) || return
@@ -443,7 +443,7 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
             (-T * D[1] / viscosity[1], T * D[2] / viscosity[2]), D, confidence, seed
         )
         push!(work.fits, fit)
-        _layer_traces!(work, s, fit, length(work.fits), id, h)
+        traced && _layer_traces!(work, s, fit, length(work.fits), id, h)
         return
     end
     for c in 1:nc
@@ -462,7 +462,9 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
     # Where a phase ends at a face, the interface lies on the wet part of that face: on
     # all of it between pure cells, on a part next to a sliver below the floor of the
     # volume fraction. Without that part the interface would lose length, and the layer
-    # traction with it, however small the wave that crosses the grid line.
+    # traction with it, however small the wave that crosses the grid line. Such a part
+    # adds its traction only: the faces near it take their layer from the longer segments
+    # beside it, because the part lies on a face and would outweigh them there.
     for slot in s.wet
         f, p = mod1(slot, n), cld(slot, n)
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
@@ -476,7 +478,7 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
         up = (s.V[i, p] > 0) == (p == 1)
         side = up ? 1.0 : -1.0
         normal = face.axis == 1 ? (side, 0.0) : (0.0, side)
-        segment!(face.center, normal, len, up ? (i, j) : (j, i))
+        segment!(face.center, normal, len, up ? (i, j) : (j, i), whole)
     end
     for (k, trace) in pairs(work.traces)
         w = trace.weight / work.total[trace.slot]
