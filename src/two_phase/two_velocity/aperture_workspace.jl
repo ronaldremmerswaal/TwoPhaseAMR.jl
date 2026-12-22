@@ -87,9 +87,8 @@ end
 function _two_velocity_projection_workspace(s::ApertureSolver, model)
     w = _two_velocity_projection_workspace(s)
     if model.interphase_drag isa ShearLayer
-        field = s.interface
-        isnothing(field.geometry) && allequal(b.key.level for b in field.mesh.blocks) ||
-            throw(ArgumentError("ShearLayer requires a uniform mesh without embedded solids"))
+        isnothing(s.interface.geometry) ||
+            throw(ArgumentError("ShearLayer does not support embedded solids"))
         w.tied = false
     end
     return w

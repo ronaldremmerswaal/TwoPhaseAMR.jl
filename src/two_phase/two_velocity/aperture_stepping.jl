@@ -274,15 +274,17 @@ end
 
 # Give the momentum of `v` to the independent unknowns: one velocity for the two
 # copies of a normal on a grid-line interface, and slivers that differ from their
-# partner like the fitted layer. A sliver has too little mass and too few data for
+# partners like the fitted layer. A sliver has too little mass and too few data for
 # a velocity of its own.
 function _slave_slivers!(v, op, layer, solvers)
     isempty(op.slivers) && isempty(op.shared) && return v
     difference = layer_differences!(Float64[], layer, op.s, op.slivers)
     momentum = op.metric.M * v
-    for (k, (i, j, w)) in pairs(op.slivers)
-        momentum[i] += w * difference[k]
-        momentum[j] -= w * difference[k]
+    for (sliver, d) in zip(op.slivers, difference)
+        momentum[sliver.slot] += sliver.stiffness * d
+        for (j, share) in zip(sliver.partners, sliver.shares)
+            j > 0 && (momentum[j] -= sliver.stiffness * share * d)
+        end
     end
     return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * momentum))
 end

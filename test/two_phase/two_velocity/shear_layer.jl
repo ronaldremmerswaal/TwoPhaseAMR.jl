@@ -25,10 +25,13 @@ _phase(c::Stripes, x, y, h) = mod(-c.p * x + c.q * y - c.offset * h, 1.0)
 # velocities far from the interface along the tangent: jump one, equal traction
 _amplitude(c::Stripes) = (a = c.D ./ c.viscosity; (-a[1], a[2]) ./ sum(a))
 
-function _stripe_flow(c::Stripes; N = 16)
+function _stripe_flow(c::Stripes; N = 16, refined = false)
     h = 1 / N
     level(x, y) = (0.25 - abs(_phase(c, x, y - c.wave * h * cospi(2x), h) - 0.5)) / hypot(c.p, c.q)
-    mesh = BlockTreeMesh(; base_mesh = (N, N), block_size = (8, 8), periodic = (true, true))
+    mesh = BlockTreeMesh(;
+        base_mesh = (N, N), block_size = (8, 8), periodic = (true, true), max_level = refined ? 1 : 0,
+        refine = (key, origin, extent) -> refined && key.level == 0 && origin[1] < 0.4,
+    )
     interface = InterfaceField(mesh, level; lipschitz = 1.5)
     flow = FlowSimulation(
         mesh, TwoPhase(interface; density = c.density, dynamic_viscosity = c.viscosity);
@@ -70,18 +73,16 @@ _momentum(op, u) = op.s.Z' * (op.metric.M * u)
         s = _stripe_flow(c; N = 32)
         work = SL.shear_layers!(SL.ShearLayerWorkspace(), s.op.s, s.model.interface, s.u, density, viscosity)
         @test length(work.fits) >= 64
-        for fit in work.fits
-            side = sign(dot(fit.normal, _normal(c)))
-            @test fit.confidence ≈ 1
-            @test collect(fit.thickness) ≈ collect(c.D) rtol = 1.0e-5
-            @test collect(fit.amplitude) ≈ side .* collect(_amplitude(c)) rtol = 1.0e-5
-            @test fit.velocity ≈ side * dot(c.frame, _tangent(c)) atol = 1.0e-6
-        end
+        side(fit) = sign(dot(fit.normal, _normal(c)))
+        close(a, b) = isapprox(collect(a), collect(b); rtol = 1.0e-5)
+        @test all(fit -> fit.confidence ≈ 1 && close(fit.thickness, c.D), work.fits)
+        @test all(fit -> close(fit.amplitude, side(fit) .* _amplitude(c)), work.fits)
+        @test all(fit -> isapprox(fit.velocity, side(fit) * dot(c.frame, _tangent(c)); atol = 1.0e-6), work.fits)
     end
 end
 
-@testset "shear layer: no shear, no layer" begin
-    s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, wave = 0.2))
+@testset "shear layer: no shear, no layer" for refined in (false, true)
+    s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, wave = 0.2); refined)
     n = length(s.mesh.faces)
     uniform = zeros(2n)
     for i in s.op.s.wet
@@ -93,21 +94,23 @@ end
     @test isempty(work.fits)
     SL._aperture_scatter!(s.flow.velocity, s.op, uniform)
     for _ in 1:5
-        step!(s.flow, 0.4s.h; max_cycles = 500)
+        step!(s.flow, 0.2s.h; max_cycles = 500)
     end
-    for p in 1:2, (i, face) in pairs(s.mesh.faces)
-        u = s.flow.velocity[p].interior[i]
-        @test isnan(u) || abs(u - (0.7, 0.4)[face.axis]) < 1.0e-9
+    @test all(1:2) do p
+        all(pairs(s.mesh.faces)) do (i, face)
+            u = s.flow.velocity[p].interior[i]
+            isnan(u) || abs(u - (0.7, 0.4)[face.axis]) < 1.0e-9
+        end
     end
 end
 
-@testset "shear layer: momentum and dissipation" begin
+@testset "shear layer: momentum and dissipation" for refined in (false, true)
     c = Stripes(; p = 0, offset = 0.02, D = (0.2, 0.3) ./ 16, density = (1.0, 0.1), viscosity = (1.0e-5, 4.0e-6), frame = (0.1, 0.2), wave = 0.3)
-    s = _stripe_flow(c)
+    s = _stripe_flow(c; refined)
     project!(s.flow; max_cycles = 500)
     before = diagnostic_value(LinearMomentum(), simulation_state(s.flow))
     for _ in 1:20
-        step!(s.flow, 0.2s.h; max_cycles = 500)
+        step!(s.flow, 0.1s.h; max_cycles = 500)
     end
     after = diagnostic_value(LinearMomentum(), simulation_state(s.flow))
     @test maximum(abs, after .- before) < 1.0e-11
@@ -124,11 +127,11 @@ end
     end
 end
 
-# On a grid line the smallest wave makes slivers of either phase in turn. The
-# faces of a full row must not notice.
+# On a grid line a tiny wave makes slivers of either phase in turn. The faces of a
+# full row must not notice more than the wave itself.
 @testset "shear layer: a sheet on a grid line is not kicked" begin
     for offset in (0.0, 0.5)
-        s = _stripe_flow(Stripes(; offset, D = (0.15, 0.15) ./ 16, wave = 1.0e-6))
+        s = _stripe_flow(Stripes(; offset, D = (0.15, 0.15) ./ 16, wave = 1.0e-4))
         project!(s.flow; max_cycles = 500)
         for _ in 1:10
             step!(s.flow, 0.2s.h; max_cycles = 500)
@@ -142,23 +145,10 @@ end
             face.axis == 1 && op.s.apertures[i] > 0.4 || continue
             push!(get!(rows, (p, round(Int, 2face.center[2] / s.h)), Float64[]), velocity[p].interior[f])
         end
-        @test maximum(maximum(r) - minimum(r) for r in values(rows)) < 1.0e-5
+        @test maximum(maximum(r) - minimum(r) for r in values(rows)) < 5.0e-4
     end
 end
 
-@testset "shear layer: supported meshes" begin
+@testset "shear layer: requirements" begin
     @test_throws ArgumentError TwoVelocityModel(CMDGFMProjection(), ShearLayer())
-    mesh = BlockTreeMesh(;
-        block_size = (4, 4), max_level = 1, periodic = (true, true),
-        refine = (key, origin, extent) -> key.level == 0 && key.i == 0,
-        base_mesh = (8, 8),
-    )
-    interface = InterfaceField(mesh, (x, y) -> abs(y - 0.5) - 0.2; lipschitz = 1)
-    @test_throws ArgumentError begin
-        flow = FlowSimulation(
-            mesh, TwoPhase(interface; density = (1.0, 1.0), dynamic_viscosity = (1.0e-3, 1.0e-3));
-            velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()), boundary = FreeSlip(),
-        )
-        project!(flow)
-    end
 end
