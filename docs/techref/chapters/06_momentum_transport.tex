@@ -1370,7 +1370,21 @@ actual $g$. Over all monotone profiles with the three bin means, $\beta$
 takes the admissible value nearest zero, so $\Phi$ has the sign of the
 pair flux and never exceeds it; $\Phi=0$ once $r/\hat g\ge(1-q)/(1+q)$,
 and the slot's velocity change per step is at most a Courant fraction of
-$|J|$, independent of its mass. Atoms are skipped across a level change,
+$|J|$, independent of its mass. The weighted atom flux $\omega\Phi$ is then
+limited over three columns: with $s_\pm,d_\pm$ the same-phase faces across the
+two cells of $s$ and $d$, let $\omega\Phi(s,d)$ vanish for an absent or
+skipped atom and set
+\[
+ \Phi_{\rm lim}=\max\!\big(\omega\Phi,\ \omega\Phi(s_-,d_-),\
+ \omega\Phi(s_+,d_+)\big).
+\]
+All three values are non-positive, so the maximum keeps the smallest
+magnitude, and the atom is dropped when $\Phi_{\rm lim}=0$; atoms of the
+two-atom split use their own ordered slot pair. Only the scalar coefficient
+changes, so the momentum, zero-work and bound identities hold. The term is
+unchanged on three identical columns and vanishes for a straight interface
+with $|\tan\theta|\ge 1/2$, where one row pair cannot persist over three
+columns. Atoms are skipped across a level change,
 at solids, folds and films, or when a donor is missing. It may not be
 combined with \code{LayerShear(momentum\_correction=true)}, which adds the
 same flux.

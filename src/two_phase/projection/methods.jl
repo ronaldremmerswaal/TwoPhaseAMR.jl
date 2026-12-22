@@ -203,8 +203,14 @@ With `variance_flux=true`, add the unresolved tangential variance flux of
 partially wet sliver faces to the centred momentum transport, frozen from the
 old phase apertures, PLIC normals and velocities. It acts for every viscosity,
 uses the same skew assembly so phase momentum is exact and its work is zero,
-and skips at an AMR level change, solids, folds and films. The option is
-independent of `fitted_residual` and `paired_inertia` and defaults to `false`.
+and skips at an AMR level change, solids, folds and films. Each atom's
+weighted flux is limited by the three-column row-pair stencil: with `s±, d±`
+the faces reached from the atom's slot and donor through ring entries 1 and 2,
+it retains the smallest magnitude among the atom and those two pairs, a
+missing pair counting as zero. The term is therefore unchanged on three
+identical columns and vanishes when one row pair cannot persist across three
+columns. The option is independent of `fitted_residual` and `paired_inertia`
+and defaults to `false`.
 """
 struct FluxMimeticProjection <: AbstractApertureProjection
     fitted_residual::Symbol

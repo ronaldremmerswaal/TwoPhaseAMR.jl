@@ -93,15 +93,27 @@ function _variance_wet_end(field, geometry, face, phase)
     return dir
 end
 
+struct _VarianceAtom
+    offset::Int
+    slot::Int
+    donor::Int
+    L::Int
+    R::Int
+    wphi::Float64
+    factor::Float64
+end
+
 # Add one synthetic atom of the two-atom cut rule. Its cut slot is `face`,
 # donor is `donor`, and `nxt` supplies the exterior slope sample. With
 # g = u_d - u_s, r = u_k - u_d, J = u_d - u_o (other phase on the same face),
 # ghat = median(0, g, J) is the admissible projection of u_s; beta is the
 # sharp slope range of monotone profiles with the three bin means, so
 # Phi = h a/(1+a) (beta^2 - 1) ghat^2 is the admissible flux nearest zero.
+# Accepted atoms are stored once; the second pass applies the three-column
+# limiter and assembles them.
 function _variance_add_atom!(
-        I, J, V, mesh, topology, geometry, field, u, A, offset, phase,
-        face, donor, nxt, width, weight, dt, rho, level,
+        atoms, wphi_low, wphi_high, mesh, topology, geometry, field, u, A,
+        offset, phase, face, donor, nxt, width, weight, dt, rho, level,
     )
     iszero(weight) && return nothing
     a = width
@@ -163,21 +175,35 @@ function _variance_add_atom!(
     end
     Phi = h * (a / (1 + a)) * (beta * beta - 1) * ghat * ghat
     iszero(Phi) && return nothing
-    c = weight * dt * rho * Phi / (2 * g)
-    isfinite(c) || return nothing
-    iszero(c) && return nothing
-    iL, iR = offset + L, offset + R
-    # c [(e_L-e_R)(e_d-e_s)' - (e_d-e_s)(e_L-e_R)']
-    push!(I, iL, iL, iR, iR, d, s, d, s)
-    push!(J, d, s, d, s, iL, iL, iR, iR)
-    push!(V, c, -c, -c, c, -c, c, c, -c)
+    wphi = weight * Phi
+    isfinite(wphi) && !iszero(wphi) || return nothing
+    factor = dt * rho / (2 * g)
+    c = factor * wphi
+    isfinite(c) && !iszero(c) || return nothing
+    ring = _mimetic_face_ring(topology, face, mesh.faces[face].axis)
+    ring[3] == donor && (wphi_low[face] = wphi)
+    ring[4] == donor && (wphi_high[face] = wphi)
+    push!(atoms, _VarianceAtom(offset, face, donor, L, R, wphi, factor))
     return nothing
+end
+
+# Value stored for the ordered slot pair (slot, donor) of a phase; a missing
+# or skipped atom counts as zero.
+@inline function _variance_pair_flux(
+        wphi_low, wphi_high, mesh, topology, slot, donor,
+    )
+    (slot > 0 && donor > 0) || return 0.0
+    ring = _mimetic_face_ring(topology, slot, mesh.faces[slot].axis)
+    ring[3] == donor && return wphi_low[slot]
+    ring[4] == donor && return wphi_high[slot]
+    return 0.0
 end
 
 # General, orientation-free unresolved variance-flux correction on the old
 # wet support. Symmetric positive/negative face pairs enter only once through
 # the dry-end suppression; each accepted cut either is a single atom (full
-# donor) or a two-atom partition of the adjacent partial pair.
+# donor) or a two-atom partition of the adjacent partial pair. The flux of
+# each atom is then limited by the three-column row-pair stencil.
 function _variance_flux_momentum(old, u, field, dt)
     mesh = field.mesh
     s = old.s
@@ -186,9 +212,14 @@ function _variance_flux_momentum(old, u, field, dt)
     A = s.apertures
     nf = length(mesh.faces)
     I, J, V = Int[], Int[], Float64[]
+    wphi_low = zeros(Float64, nf)
+    wphi_high = zeros(Float64, nf)
     for phase in 1:2
         offset = (phase - 1) * nf
         rho = s.density[phase]
+        fill!(wphi_low, 0.0)
+        fill!(wphi_high, 0.0)
+        atoms = _VarianceAtom[]
         for f in 1:nf
             As = A[offset + f]
             0 < As < 1 || continue
@@ -230,22 +261,50 @@ function _variance_flux_momentum(old, u, field, dt)
                 a2 = Ad - As
                 w2 = (1 - Ad) / a1
                 _variance_add_atom!(
-                    I, J, V, mesh, topology, geometry, field, u, A, offset, phase,
-                    f, donor, nxt, a1, w1, dt, rho, level,
+                    atoms, wphi_low, wphi_high, mesh, topology, geometry,
+                    field, u, A, offset, phase, f, donor, nxt, a1, w1, dt,
+                    rho, level,
                 )
                 if a2 > tol && w2 > 0
                     nxt2 = _variance_step(mesh, topology, nxt, dir)
                     _variance_add_atom!(
-                        I, J, V, mesh, topology, geometry, field, u, A, offset, phase,
-                        donor, nxt, nxt2, a2, w2, dt, rho, level,
+                        atoms, wphi_low, wphi_high, mesh, topology,
+                        geometry, field, u, A, offset, phase, donor, nxt,
+                        nxt2, a2, w2, dt, rho, level,
                     )
                 end
             else
                 _variance_add_atom!(
-                    I, J, V, mesh, topology, geometry, field, u, A, offset, phase,
-                    f, donor, nxt, a1, w1, dt, rho, level,
+                    atoms, wphi_low, wphi_high, mesh, topology, geometry,
+                    field, u, A, offset, phase, f, donor, nxt, a1, w1, dt,
+                    rho, level,
                 )
             end
+        end
+        # Limiter: each atom compares its weighted flux with the same ordered
+        # slot pair in the two neighbouring columns (ring entries 1 and 2 of
+        # both the slot and the donor). All fluxes are <= 0, so max keeps the
+        # smallest magnitude; a missing pair is zero and skips the atom.
+        for atom in atoms
+            slot, donor = atom.slot, atom.donor
+            rs = _mimetic_face_ring(topology, slot, mesh.faces[slot].axis)
+            rd = _mimetic_face_ring(topology, donor, mesh.faces[donor].axis)
+            phi_minus = _variance_pair_flux(
+                wphi_low, wphi_high, mesh, topology, rs[1], rd[1],
+            )
+            phi_plus = _variance_pair_flux(
+                wphi_low, wphi_high, mesh, topology, rs[2], rd[2],
+            )
+            phi_lim = max(atom.wphi, phi_minus, phi_plus)
+            iszero(phi_lim) && continue
+            c = atom.factor * phi_lim
+            isfinite(c) && !iszero(c) || continue
+            iL, iR = atom.offset + atom.L, atom.offset + atom.R
+            id, islot = atom.offset + donor, atom.offset + slot
+            # c [(e_L-e_R)(e_d-e_s)' - (e_d-e_s)(e_L-e_R)']
+            push!(I, iL, iL, iR, iR, id, islot, id, islot)
+            push!(J, id, islot, id, islot, iL, iL, iR, iR)
+            push!(V, c, -c, -c, c, -c, c, c, -c)
         end
     end
     isempty(V) && return spzeros(2nf, 2nf)

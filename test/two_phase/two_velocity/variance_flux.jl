@@ -31,12 +31,257 @@ function gather_velocity(op, prof)
     return u
 end
 
+# Reference unlimited law of the variance flux, evaluated from the formula
+# without the three-column limiter.
+function unlimited_variance_flux_momentum(op, u, field, dt)
+    mesh = field.mesh
+    st = op.s
+    topology = st.topology
+    geometry = field.geometry
+    A = st.apertures
+    nf = length(mesh.faces)
+    I, J, V = Int[], Int[], Float64[]
+    function add_atom!(offset, phase, rho, face, donor, nxt, width, weight, level)
+        iszero(weight) && return
+        a = width
+        (0 < a <= 1) || return
+        donor > 0 || return
+        nxt > 0 || return
+        h = topology.spacing[topology.face_cells[1, face]]
+        fd = mesh.faces[donor]
+        TP._variance_face_level(mesh, fd) == level || return
+        TP._variance_clear_face(mesh, geometry, fd) || return
+        A[offset + donor] > 0 || return
+        ring = TP._mimetic_face_ring(topology, donor, fd.axis)
+        L, R = ring[1], ring[2]
+        L > 0 && R > 0 || return
+        fl, fr = mesh.faces[L], mesh.faces[R]
+        TP._variance_face_level(mesh, fl) == level || return
+        TP._variance_face_level(mesh, fr) == level || return
+        TP._variance_clear_face(mesh, geometry, fl) || return
+        TP._variance_clear_face(mesh, geometry, fr) || return
+        A[offset + L] > 0 && A[offset + R] > 0 || return
+        fn = mesh.faces[nxt]
+        TP._variance_face_level(mesh, fn) == level || return
+        TP._variance_clear_face(mesh, geometry, fn) || return
+        A[offset + nxt] > 0 || return
+        unext = u[offset + nxt]
+        isfinite(unext) || return
+        s = offset + face
+        d = offset + donor
+        us, ud = u[s], u[d]
+        isfinite(us) && isfinite(ud) || return
+        g = ud - us
+        iszero(g) && return
+        r = unext - ud
+        otheroffset = phase == 1 ? nf : 0
+        otheroffset + face <= length(u) || return
+        uo = u[otheroffset + face]
+        has_other = A[otheroffset + face] > 0 && isfinite(uo)
+        ghat = if has_other
+            jump_other = ud - uo
+            if g * jump_other > 0
+                abs(g) <= abs(jump_other) ? g : jump_other
+            else
+                0.0
+            end
+        else
+            g
+        end
+        iszero(ghat) && return
+        beta = if r * ghat <= 0
+            a
+        else
+            clamp(a + (1 + a) * (r / ghat), a, 1.0)
+        end
+        Phi = h * (a / (1 + a)) * (beta * beta - 1) * ghat * ghat
+        iszero(Phi) && return
+        c = weight * dt * rho * Phi / (2 * g)
+        isfinite(c) && !iszero(c) || return
+        iL, iR = offset + L, offset + R
+        push!(I, iL, iL, iR, iR, d, s, d, s)
+        push!(J, d, s, d, s, iL, iL, iR, iR)
+        push!(V, c, -c, -c, c, -c, c, c, -c)
+        return
+    end
+    for phase in 1:2
+        offset = (phase - 1) * nf
+        rho = st.density[phase]
+        for f in 1:nf
+            As = A[offset + f]
+            0 < As < 1 || continue
+            face = mesh.faces[f]
+            level = TP._variance_face_level(mesh, face)
+            level >= 0 || continue
+            TP._variance_clear_face(mesh, geometry, face) || continue
+            dir = TP._variance_wet_end(field, geometry, face, phase)
+            dir == 0 && continue
+            dry = TP._variance_step(mesh, topology, f, -dir)
+            if dry > 0
+                Adry = A[offset + dry]
+                0 < Adry < 1 && continue
+            end
+            donor = TP._variance_step(mesh, topology, f, dir)
+            donor > 0 || continue
+            fd = mesh.faces[donor]
+            TP._variance_face_level(mesh, fd) == level || continue
+            TP._variance_clear_face(mesh, geometry, fd) || continue
+            Ad = A[offset + donor]
+            Ad > 0 || continue
+            tol = 128eps(Float64)
+            As <= Ad * (1 + tol) || continue
+            a1 = 1 - Ad + As
+            a1 > 0 || continue
+            w1 = As / a1
+            nxt = TP._variance_step(mesh, topology, donor, dir)
+            if Ad < 1 - tol
+                nxt > 0 || continue
+                fn = mesh.faces[nxt]
+                TP._variance_face_level(mesh, fn) == level || continue
+                TP._variance_clear_face(mesh, geometry, fn) || continue
+                Ak = A[offset + nxt]
+                Ak >= 1 - tol || continue
+                a2 = Ad - As
+                w2 = (1 - Ad) / a1
+                add_atom!(offset, phase, rho, f, donor, nxt, a1, w1, level)
+                if a2 > tol && w2 > 0
+                    nxt2 = TP._variance_step(mesh, topology, nxt, dir)
+                    add_atom!(offset, phase, rho, donor, nxt, nxt2, a2, w2, level)
+                end
+            else
+                add_atom!(offset, phase, rho, f, donor, nxt, a1, w1, level)
+            end
+        end
+    end
+    isempty(V) && return spzeros(2nf, 2nf)
+    return dropzeros!(TP.WetGeometry.assemble_csc!(nothing, I, J, V, 2nf, 2nf))
+end
+
 function momentum_matrix(; y0 = 0.5 + 0.3 / 8, perturbation = 1.0)
     mesh, field, op, density = flat_fixture(; y0)
     prof = (x, y, axis) -> perturbation * profile(x, y, axis, y0)
     u = gather_velocity(op, prof)
     S = TP._variance_flux_momentum(op, u, field, DT)
     return (; mesh, field, op, density, u, S, nf = length(mesh.faces))
+end
+
+@testset "Variance flux limiter on oblique straight interfaces" begin
+    for (slope, y0) in ((0.5, 0.25), (1.0, 0.05))
+        n = 8
+        mesh = BlockTreeMesh(;
+            base_mesh = (n, n), block_size = (8, 8), periodic = (false, false),
+        )
+        field = InterfaceField(
+            mesh, (x, y) -> y - y0 - slope * x;
+            lipschitz = hypot(1.0, slope),
+        )
+        density = (1.0, 1.0)
+        op = TP.WetProjection.assemble(
+            field; density, projection = FluxMimeticProjection(; fitted_residual = :geometric),
+        )
+        normal = hypot(1.0, slope)
+        tangent = (1.0 / normal, slope / normal)
+        prof = (x, y, axis) ->
+        (0.5 + 0.9tanh((y - y0 - slope * x) / (0.08normal))) *
+            (axis == 1 ? tangent[1] : tangent[2]) +
+            (axis == 1 ? 0.07y : -0.04x)
+        u = gather_velocity(op, prof)
+        S = TP._variance_flux_momentum(op, u, field, DT)
+        U = unlimited_variance_flux_momentum(op, u, field, DT)
+        @test nnz(U) > 0
+        @test iszero(S)
+    end
+end
+
+function wavy_variance_fixture(; n = 8, y0 = 0.5625, amp = 0.03, sign = 1.0)
+    mesh = BlockTreeMesh(;
+        base_mesh = (n, n), block_size = (8, 8), periodic = (true, true),
+    )
+    phi = (x, y) -> sign * (y - y0 - amp * sinpi(2x))
+    field = InterfaceField(mesh, phi; lipschitz = 1 + 2pi * amp)
+    density = (1.0, 1.0)
+    op = TP.WetProjection.assemble(
+        field; density, projection = FluxMimeticProjection(; fitted_residual = :geometric),
+    )
+    prof = (x, y, axis) -> axis == 1 ?
+        0.45 + 0.9tanh((y - y0 - amp * sinpi(2x)) / 0.08) + 0.05sinpi(2y) :
+        0.2 + 0.08sinpi(2x) - 0.12cospi(2y)
+    u = gather_velocity(op, prof)
+    S = TP._variance_flux_momentum(op, u, field, DT)
+    return (; mesh, field, op, u, S, nf = length(mesh.faces))
+end
+
+function rotation_face_map(mesh)
+    nf = length(mesh.faces)
+    key(axis, x, y) = (
+        axis,
+        round(Int, mod(x, 1.0) * 1.0e9),
+        round(Int, mod(y, 1.0) * 1.0e9),
+    )
+    lookup = Dict(
+        key(face.axis, face.center...) => f for (f, face) in enumerate(mesh.faces)
+    )
+    perm = zeros(Int, nf)
+    sgn = ones(Float64, nf)
+    for f in 1:nf
+        face = mesh.faces[f]
+        x, y = face.center
+        # 90-degree rotation about the box centre; component signs follow R.
+        xr = mod(1.0 - y, 1.0)
+        yr = mod(x, 1.0)
+        fp = lookup[key(3 - face.axis, xr, yr)]
+        perm[f] = fp
+        sgn[f] = face.axis == 1 ? 1.0 : -1.0
+    end
+    return perm, sgn
+end
+
+@testset "Variance flux limiter equivariance on a wavy interface" begin
+    (; mesh, op, u, S, nf) = wavy_variance_fixture()
+    @test nnz(S) > 0
+    scale = max(norm(S, Inf), 1.0)
+
+    # 90-degree rotation about the box centre, with the rotated velocity
+    # components and face permutation.
+    y0, amp = 0.5625, 0.03
+    fieldR = InterfaceField(
+        mesh, (x, y) -> 1 - x - y0 - amp * sinpi(2y);
+        lipschitz = 1 + 2pi * amp,
+    )
+    density = (1.0, 1.0)
+    opR = TP.WetProjection.assemble(
+        fieldR; density, projection = FluxMimeticProjection(; fitted_residual = :geometric),
+    )
+    perm, sgn = rotation_face_map(mesh)
+    for p in 1:2, f in 1:nf
+        @test opR.s.apertures[(p - 1) * nf + perm[f]] ≈
+            op.s.apertures[(p - 1) * nf + f] atol = 1.0e-9
+    end
+    uR = zeros(2nf)
+    for p in 1:2, f in 1:nf
+        uR[(p - 1) * nf + perm[f]] = sgn[f] * u[(p - 1) * nf + f]
+    end
+    SR = TP._variance_flux_momentum(opR, uR, fieldR, DT)
+    idx = vcat(perm, perm .+ nf)
+    sg = vcat(sgn, sgn)
+    I, J, V = findnz(S)
+    ST = sparse(
+        idx[I], idx[J], V .* sg[I] .* sg[J], 2nf, 2nf,
+    )
+    @test nnz(SR) > 0
+    @test norm(SR - ST, Inf) <= 1.0e-11 * scale
+
+    # Phase exchange: complement the level set and swap the phase velocities.
+    swapped = wavy_variance_fixture(; sign = -1.0)
+    uS = vcat(u[(nf + 1):(2nf)], u[1:nf])
+    SS = TP._variance_flux_momentum(swapped.op, uS, swapped.field, DT)
+    Is, Js, Vs = findnz(S)
+    phase_perm = vcat((nf + 1):(2nf), 1:nf)
+    STs = sparse(
+        phase_perm[Is], phase_perm[Js], Vs, 2nf, 2nf,
+    )
+    @test nnz(SS) > 0
+    @test norm(SS - STs, Inf) <= 1.0e-11 * scale
 end
 
 @testset "Variance flux matrix identities" begin
@@ -49,6 +294,12 @@ end
     )
     @test TwoVelocityModel(FluxMimeticProjection(; variance_flux = true), LayerShear()) isa TwoVelocityModel
     @test nnz(S) > 0
+
+    # Three identical columns on a flat interface: the limiter keeps the
+    # unlimited law to round-off.
+    U = unlimited_variance_flux_momentum(op, u, field, DT)
+    @test nnz(U) > 0
+    @test norm(S - U, Inf) <= 512eps() * norm(U, Inf)
 
     # Skew assembly: zero work and both constant-state kernels per phase.
     tol = 256eps() * norm(S, Inf)
@@ -105,7 +356,7 @@ end
 
 # A two-level graded mesh has hanging partial faces and open partial faces
 # away from the level change.
-function amr_fixture(; n = 8)
+function amr_fixture(; n = 16)
     mesh = BlockTreeMesh(;
         base_mesh = (n, n), block_size = (4, 4), max_level = 1,
         periodic = (true, true),
@@ -116,7 +367,8 @@ function amr_fixture(; n = 8)
     op = TP.WetProjection.assemble(
         field; density, projection = FluxMimeticProjection(; fitted_residual = :geometric),
     )
-    prof = (x, y, axis) -> profile(x, y, axis, 0.5375)
+    prof = (x, y, axis) -> axis == 1 ?
+        0.5 + 0.8tanh((y - 0.5375) / 0.05) + 0.15sinpi(2x) : 0.2sinpi(2x)
     u = gather_velocity(op, prof)
     S = TP._variance_flux_momentum(op, u, field, DT)
     return (; mesh, field, op, u, S, nf = length(mesh.faces))
@@ -249,7 +501,9 @@ end
     @test any(b -> b.key.level == 1, mesh.blocks)
     @test any(b -> b.key.level == 0, mesh.blocks)
     @test first(TP._mimetic_topology(mesh).spacing) == 1 / 16
-    ncoarse, dcoarse = compare(coarse, 0.1, 0.4, 0)
+    # Leave two coarse columns at the level changes: there the limiter sees
+    # missing neighbours and is not the uniform three-column law.
+    ncoarse, dcoarse = compare(coarse, 0.15, 0.35, 0)
     nfine, dfine = compare(fine, 0.6, 0.9, 1)
     @test ncoarse > 0
     @test nfine > 0
