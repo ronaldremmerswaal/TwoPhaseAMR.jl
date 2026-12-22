@@ -75,10 +75,11 @@ mutable struct ShearLayerWorkspace
     index::Vector{Int}
     velocity::Vector{Float64}       # Q u
     impulse::Vector{Float64}        # cell-phase momentum of the correction fluxes
+    stress::LayerStress
 end
 ShearLayerWorkspace() = ShearLayerWorkspace(
     ShearLayerFit[], ShearLayerTrace[], (Int[], Int[]), zeros(Int, 0, 0), Float64[],
-    (_LayerData(), _LayerData()), spzeros(0, 0), Int[], Float64[], Float64[]
+    (_LayerData(), _LayerData()), spzeros(0, 0), Int[], Float64[], Float64[], LayerStress()
 )
 
 # ---------------------------------------------------------------- profile

@@ -235,7 +235,7 @@ function _shear_layer_step!(
     unresolved[] = 0
     shear_layers!(w.layer, op.s, model.interface, v, model.density, model.dynamic_viscosity)
     _slave_slivers!(v, op, w.layer, w.values, w.solvers)
-    _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, w.solvers, cycle_limit)
+    _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, cycle_limit)
     _slave_slivers!(v, op, w.layer, w.values, w.solvers)
     before = copy(v)
     _aperture_forces!(v, op, model, half, unresolved, w.solvers)
