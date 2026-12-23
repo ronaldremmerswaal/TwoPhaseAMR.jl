@@ -43,6 +43,7 @@ function _stripe_flow(c::Stripes; N = 16, refined = false)
     model = flow.system.two_phase
     state = SL._two_velocity_flow_workspace!(flow.workspace.two_phase, model)
     op = SL._aperture_operator!(state)
+    geometry = SL._layer_geometry(op.s, SL._mimetic_face_sides!(Int8[], interface, op.s.topology, op.s.apertures))
     # exact averages of the layers over the wet parts of the faces
     n, normal, tangent, a = length(mesh.faces), _normal(c), _tangent(c), _amplitude(c)
     u = zeros(2n)
@@ -58,7 +59,7 @@ function _stripe_flow(c::Stripes; N = 16, refined = false)
             (1.0, 1.0), c.D, 1.0, (0, 0)
         )
         u[i] = c.frame[face.axis] +
-            tangent[face.axis] * a[p] * SL.layer_excess(foot, p, SL.layer_range(op.s, foot, i)...)
+            tangent[face.axis] * a[p] * SL.layer_excess(foot, p, SL.layer_range(geometry, foot, i)...)
     end
     SL._aperture_scatter!(flow.velocity, op, u)
     return (; flow, mesh, model, state, op, u, h)
@@ -107,6 +108,191 @@ end
 end
 
 _distance(a, b) = maximum(k -> maximum(abs, interior(a, k) .- interior(b, k)), eachindex(a.mesh.blocks))
+
+# A flow with the layer model on a box of N cells per side, with the face-slot velocity
+# `value(x, y, phase, axis)` in the wet parts.
+function _layer_flow(level, value; N, density = (1.0, 1.0), viscosity, periodic = (true, true))
+    mesh = BlockTreeMesh(; base_mesh = (N, N), block_size = (8, 8), periodic)
+    interface = InterfaceField(mesh, level; lipschitz = 1.5)
+    flow = FlowSimulation(
+        mesh, TwoPhase(interface; density, dynamic_viscosity = viscosity);
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()),
+        boundary = FreeSlip(), velocity = ntuple(_ -> (x, y, t, axis) -> 0.0, 2),
+    )
+    model = flow.system.two_phase
+    state = SL._two_velocity_flow_workspace!(flow.workspace.two_phase, model)
+    op = SL._aperture_operator!(state)
+    n = length(mesh.faces)
+    u = zeros(2n)
+    for i in op.s.wet
+        face = mesh.faces[mod1(i, n)]
+        u[i] = value(face.center..., cld(i, n), face.axis)
+    end
+    SL._aperture_scatter!(flow.velocity, op, u)
+    return (; flow, mesh, interface, model, state, op, u, h = 1 / N)
+end
+_fits(s, u = s.u) = SL.shear_layers!(
+    SL.ShearLayerWorkspace(), s.op.s, s.interface, u, s.model.density, s.model.dynamic_viscosity
+)
+
+# Two liquid films at rest, four cells thick, of slope 1/2 in a periodic box; the gas
+# between them slides with +1 and -1 in turn, so the two sides of a film carry layers of
+# opposite jump. `shift` moves the films, in cells along y over two. The averages over the
+# wet parts of the faces come from the geometry of the films alone.
+function _film_flow(shift; frame, N = 32, D = 0.2)
+    h = 1 / N
+    phase(x, y) = mod(2y - x - shift * h, 1.0)
+    half = 2h * sqrt(5)                     # half a film, in the phase
+    level(x, y) = (min(abs(phase(x, y) - 0.25), abs(phase(x, y) - 0.75)) - half) / sqrt(5)
+    # the edges of the films: place, gas velocity beyond and direction into the gas
+    edges = ((0.25 - half, -1.0, -1.0), (0.25 + half, 1.0, 1.0), (0.75 - half, 1.0, -1.0), (0.75 + half, -1.0, 1.0))
+    tangent, normal = (2, 1) ./ sqrt(5), (-1, 2) ./ sqrt(5)
+    function value(x, y, p, axis)
+        distances = map(e -> (mod(phase(x, y) - e[1] + 0.5, 1.0) - 0.5) / sqrt(5), edges)
+        k = argmin(abs.(distances))
+        _, gas, side = edges[k]
+        z = (p == 2 ? side : -side) * distances[k]          # distance into the phase
+        width = h * abs(normal[3 - axis])                   # of a face, across the film
+        mean = SL._erf_mean(max(z - width / 2, 0.0) / (D * h), (z + width / 2) / (D * h))
+        along = gas / 2 + ((p == 1 ? 0.0 : gas) - gas / 2) * mean
+        return frame[axis] + tangent[axis] * along
+    end
+    return _layer_flow(level, value; N, viscosity = (1.0e-6, 1.0e-6))
+end
+
+@testset "shear layer: the two sides of a thin film do not mix" begin
+    frame = (0.7, 0.3)
+    s = _film_flow(0.3; frame)
+    dt = 0.2s.h
+    step!(s.flow, dt; max_cycles = 500)
+    exact = _film_flow(0.3 + (2frame[2] - frame[1]) * dt / s.h; frame).interface
+    # the films translate with the frame
+    @test _distance(s.interface.fraction, exact.fraction) < 1.0e-4
+end
+
+# Where the interface meets a wall, the wall closes the surface of the gas in the cell: the
+# chords still add up to the interface.
+@testset "shear layer: chords at walls" begin
+    for angle in (30.0, 60.0)
+        normal = (sind(angle), cosd(angle))
+        s = _layer_flow(
+            (x, y) -> (x - 0.5) * normal[1] + (y - 0.513) * normal[2],
+            (x, y, p, axis) -> (p == 1 ? 1.0 : -1.0) * (axis == 1 ? normal[2] : -normal[1]);
+            N = 32, viscosity = (1.0e-5, 1.0e-5), periodic = (false, false)
+        )
+        @test sum(f -> f.length, _fits(s).fits) ≈ 1 / maximum(normal) rtol = 1.0e-10
+    end
+end
+
+# One layer thinner than the bound on its thickness, the other a cell thick: the fit is the
+# minimum under its bounds and does not depend on which phase is called liquid.
+@testset "shear layer: liquid and gas may be relabelled" begin
+    N = 32
+    nu = 0.01 / N           # no layer is thinner than sqrt(4 nu h / slip) = 0.2h at unit slip
+    layers = (0.05, 1.0) ./ N
+    s = _stripe_flow(Stripes(; offset = 0.3, D = layers, viscosity = (nu, nu)); N)
+    # the other phase in the same stripes, with the velocity field of `s` again after the sign
+    r = _stripe_flow(Stripes(; offset = 0.3 + N / 2, D = reverse(layers), viscosity = (nu, nu)); N)
+    fits(s, u) = SL.shear_layers!(
+        SL.ShearLayerWorkspace(), s.op.s, s.model.interface, u, s.model.density, s.model.dynamic_viscosity
+    ).fits
+    a, b = fits(s, s.u), fits(r, -r.u)
+    @test length(a) == length(b) > 0
+    @test all(zip(a, b)) do (f, g)
+        all(isapprox.(f.point, g.point; atol = 1.0e-9)) && isapprox(f.traction, g.traction; rtol = 1.0e-6) &&
+            all(isapprox.(f.thickness, reverse(g.thickness); rtol = 1.0e-6))
+    end
+end
+
+# A face that a single segment barely reaches takes its layer by the window of that segment:
+# the velocity of the interface does not jump when the segment leaves the face.
+@testset "shear layer: faces at the end of a segment" begin
+    h = 1 / 32
+    velocities = map((0.364, 0.366)) do shift
+        center = (0.5 + (0.11 + shift) * h, 0.5 + 0.37h)
+        s = _layer_flow(
+            (x, y) -> hypot(x - center[1], y - center[2]) - 3h,
+            (x, y, p, axis) -> p == 2 && axis == 1 ? 1.0 : 0.0; N = 32, viscosity = (1.0e-4, 1.0e-4)
+        )
+        carrier = s.state.projection_workspace.carrier
+        SL._aperture_carrier!(carrier, s.op, s.u)
+        SL.interface_velocity!(
+            zeros(length(s.mesh.faces)), _fits(s), s.op.s, carrier, SL._current_phase_face_apertures!(s.interface)
+        )
+    end
+    @test maximum(abs, velocities[1] - velocities[2]) < 0.05        # a gas stream of speed one
+end
+
+# Slivers come and go along a sheet with the smallest wave. What a face moves between a cell
+# with the phase and one without it would be lost: no unknown of the empty cell takes it.
+@testset "shear layer: momentum next to empty cells" begin
+    N = 16
+    s = _layer_flow(
+        (x, y) -> (0.25 - abs(mod(2y - x + 1.0e-6 / N * cospi(2x + 0.006), 1.0) - 0.5)) / sqrt(5),
+        (x, y, p, axis) -> axis == 1 ? (p == 2 ? 1.0 : -1.0) + 0.3sinpi(2y) : 0.3cospi(2x);
+        N, viscosity = (1.0e-3, 1.0e-3)
+    )
+    project!(s.flow; max_cycles = 500)
+    momentum() = diagnostic_value(LinearMomentum(), simulation_state(s.flow))
+    before = momentum()
+    for _ in 1:20
+        step!(s.flow, 0.2s.h; max_cycles = 500)
+    end
+    @test maximum(abs, momentum() .- before) < 1.0e-9
+end
+
+# A gas film a fifth of a cell thick on a liquid layer one cell thick: the data of the gas
+# end within the film, and a layer as old as that of the liquid would be far thicker, with an
+# amplitude far beyond the data.
+@testset "shear layer: a thin film bounds its layer" begin
+    N = 32
+    h = 1 / N
+    level(x, y) = 0.1h - abs(y - 0.5 - 0.1h)
+    function value(x, y, p, axis)
+        axis == 1 || return 0.0
+        p == 2 && return 0.63       # Couette: the film carries the traction of the liquid layer
+        za, zb = max(y - h / 2 - 0.5 - 0.2h, 0.0), y + h / 2 - 0.5 - 0.2h
+        return zb > 0 ? 0.1 * SL._erf_mean(za / h, zb / h) : 0.0
+    end
+    fits = _fits(_layer_flow(level, value; N, density = (1.0, 1.0e-3), viscosity = (1.0e-3, 1.8e-5))).fits
+    @test !isempty(fits)
+    @test maximum(f -> maximum(abs, f.amplitude), fits) < 7          # the film moves at 0.63
+end
+
+# A shear that the mesh resolves fits a layer of any thickness: at the bound it fades out.
+@testset "shear layer: a resolved shear is no layer" begin
+    N = 32
+    y0 = 0.25 + 0.3 / N
+    s = _layer_flow(
+        (x, y) -> abs(y - y0 - 0.25) - 0.25, (x, y, p, axis) -> axis == 1 ? sinpi(2(y - y0)) / 2pi : 0.0;
+        N, viscosity = (1.0e-3, 1.0e-3)
+    )
+    work = _fits(s)
+    @test !isempty(work.fits)
+    @test all(f -> maximum(abs, f.amplitude) < 1.0e-12, work.fits)
+end
+
+# Cells of saturated profiles leave the velocity of the interface to an extrapolation, and
+# the only gas cell is a sliver whose wild value must not allow it (the fit of a drop just
+# above a pool).
+@testset "shear layer: no extrapolation of the interface velocity" begin
+    function cells(list)        # (from, to, value, weight) in cells h, one segment each
+        d = SL._LayerData()
+        for (j, (za, zb, value, weight)) in enumerate(list)
+            push!(d.za, za / 64); push!(d.zb, zb / 64); push!(d.slot, j)
+            push!(d.row, j); push!(d.segment, j); push!(d.coefficient, 1.0)
+            push!(d.value, value); push!(d.weight, weight)
+        end
+        foreach(v -> resize!(v, length(list)), (d.shape, d.change, d.mean, d.slope))
+        return d
+    end
+    liquid = cells([(0.0, 1.0, -1.338, 1.0), (0.0, 0.881, -1.625, 0.0292), (1.0, 2.0, -0.657, 0.747), (1.0, 1.834, -0.762, 0.0475)])
+    gas = cells([(0.0, 0.002, -6.151, 2.47e-6)])
+    mu, rho = (1.0e-3, 1.8e-5), (1.0, 1.0e-3)
+    uI, T, D, confidence = SL._layer_solve((liquid, gas), mu, mu ./ rho, 1 / 64)
+    # the layer that fits these data has a velocity of -5 at the interface and amplitudes of 1000
+    @test confidence * abs(T) * maximum(D ./ mu) < 1
+end
 
 # Liquid and gas slide along the interface with different velocities. However the
 # faces cut an inclined interface, that does not move it. A common velocity shifts it.
