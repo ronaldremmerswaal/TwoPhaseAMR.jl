@@ -197,20 +197,6 @@ end
 @inline _cell_rows(w, c, p, d) =
     ((_aperture_row(cell, p, d), share) for (cell, share) in view(w.parts, w.range[c, p]))
 
-"Midpoint of the wet part of face slot `i` relative to the segment: distance (positive in the gas), arc length."
-@inline function _wet_midpoint(s, fit, i)
-    n = length(s.mesh.faces)
-    f, p = mod1(i, n), cld(i, n)
-    face, h, a = s.mesh.faces[f], s.topology.area[f], s.apertures[i]
-    x = _layer_offset(s.mesh, face.center, fit.point)
-    along, tangent = 3 - face.axis, layer_tangent(fit)
-    if a < 1 && s.apertures[f + (2 - p) * n] > 0
-        shift = (p == 1 ? -1 : 1) * sign(fit.normal[along]) * (1 - a) / 2 * h
-        x = along == 1 ? (x[1] + shift, x[2]) : (x[1], x[2] + shift)
-    end
-    return fit.normal[1] * x[1] + fit.normal[2] * x[2], tangent[1] * x[1] + tangent[2] * x[2]
-end
-
 "Tangential velocity of phase `p` in cell `c` for the layer `D` of fit `k` with unit traction."
 function _unit_layer_cell(w, s, Qt, k, fit, D, mu, c, p)
     w.fresh[c, p] == k && return w.unit[c, p]
@@ -413,8 +399,11 @@ function _layer_squares!(w, s, Qt, layer, mu)
             _unit_layer_cell(w, s, Qt, t.fit, fit, shape.D, mu, i, p)
         C = s.apertures[t.slot] * h * across * _gauss_mean(t.za / D, t.zb / D) / difference
         0 < C < Inf || continue
-        # The profile varies on the scale of its thickness at least.
-        C = min(C, 4mu[p] * s.apertures[t.slot] * max(1.0, h / D))
+        # The profile varies on the scale of its thickness at least: no conductance is above
+        # this cap. A quotient beyond it means that the two cells hardly differ in the layer
+        # through the segment: it tells no conductance and falls off to zero.
+        cap = 4mu[p] * s.apertures[t.slot] * max(1.0, h / D)
+        C = min(C, cap^2 / C)
         _tangential!(rows, w, Qt, layer_tangent(fit), j, p, 1.0)
         _tangential!(rows, w, Qt, layer_tangent(fit), i, p, -1.0)
         _close!(rows, weight * C)
@@ -612,7 +601,7 @@ function _near_squares!(w, s, Qt, layer, diffusion, mu)
                 else
                     x *= 1 - w.shapes[view.fit].weight
                     for m in 1:3
-                        abs(view.smooth[m]) > 1.0e-12 && _entry!(rows, unknowns + 3(view.fit - 1) + m, x * view.smooth[m])
+                        iszero(view.smooth[m]) || _entry!(rows, unknowns + 3(view.fit - 1) + m, x * view.smooth[m])
                     end
                 end
             end
@@ -626,7 +615,7 @@ end
 
 "Viscous operator `w` for the layers fitted to the velocity on the geometry of `op`."
 function _layer_stress!(w::LayerStress, op, model, diffusion, layer, dt)
-    s, Qt = op.s, layer.gather
+    s, Qt = _layer_geometry(op.s, layer.flags), layer.gather
     mu, rho = model.dynamic_viscosity, model.density
     _layer_support!(w, s, Qt)
     _layer_columns!(w, op)
@@ -738,15 +727,17 @@ function _layer_block(A::_LayerViscous)
     return _WetBlock(diagonal, band, factor, zeros(length(band)), zeros(length(band)))
 end
 
-# Conjugate gradients from zero. The residual is measured in the norm of the
-# preconditioner `B`: light parts count as much as heavy ones.
+# Conjugate gradients from zero, at most `limit` steps; `stats.cycles` counts those of all
+# solves. The residual is measured in the norm of the preconditioner `B`: light parts
+# count as much as heavy ones.
 function _layer_solve!(x, A, B, b, stats, tolerance, limit)
     r, z, p, q = map(v -> resize!(v, length(b)), A.stress.vectors[1:4])
     fill!(x, 0.0)
     ldiv!(z, B, copyto!(r, b))
     copyto!(p, z)
     start = square = dot(r, z)
-    while square > tolerance^2 * start && stats.cycles < limit
+    last = stats.cycles + limit
+    while square > tolerance^2 * start && stats.cycles < last
         mul!(q, A, p)
         step = square / dot(p, q)
         @. x += step * p

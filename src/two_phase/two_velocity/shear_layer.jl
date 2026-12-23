@@ -20,8 +20,10 @@ to gas, chord `length`, interface `velocity` along `layer_tangent(fit)`,
 `amplitude[p]` and `thickness[p]` of `u = velocity + amplitude[p] erf(z / thickness[p])`
 in phase `p` (1 liquid, 2 gas; `z` is the distance from the segment into the phase),
 the interface `traction` (force per length of the gas on the liquid), the
-`confidence` in `0..1` (amplitude and traction contain it already) and the liquid
-and the gas cell at the segment (`cells`, equal in a cut cell).
+`confidence` in `0..1` (amplitude and traction contain it already; zero where the
+profile does not explain the data, extrapolates the velocity of the interface beyond
+them or reaches its largest thickness) and the liquid and the gas cell at the segment
+(`cells`, equal in a cut cell).
 """
 struct ShearLayerFit
     point::NTuple{2, Float64}
@@ -45,7 +47,7 @@ struct ShearLayerTrace
 end
 
 "One phase of the local least-squares problem: cells (rows) as combinations of segment averages."
-struct _LayerData
+mutable struct _LayerData
     za::Vector{Float64}
     zb::Vector{Float64}
     slot::Vector{Int}
@@ -58,10 +60,11 @@ struct _LayerData
     change::Vector{Float64}
     mean::Vector{Float64}           # the same for the cells
     slope::Vector{Float64}
+    reach::Float64                  # largest distance of the faces from the segment
 end
 _LayerData() = _LayerData(
     Float64[], Float64[], Int[], Int[], Int[], Float64[], Float64[], Float64[],
-    Float64[], Float64[], Float64[], Float64[]
+    Float64[], Float64[], Float64[], Float64[], Inf
 )
 
 mutable struct ShearLayerWorkspace
@@ -70,6 +73,8 @@ mutable struct ShearLayerWorkspace
     cells::NTuple{2, Vector{Int}}   # near cells of the current segment per phase
     stamp::Matrix{Int}
     total::Vector{Float64}          # weight sum per slot
+    coverage::Vector{Float64}       # window sum per slot
+    flags::Vector{Int8}             # end of every cut face at which the liquid lies
     data::NTuple{2, _LayerData}
     gather::SparseMatrixCSC{Float64, Int}   # reconstruction Q by cell row
     index::Vector{Int}
@@ -78,7 +83,7 @@ mutable struct ShearLayerWorkspace
     stress::LayerStress
 end
 ShearLayerWorkspace() = ShearLayerWorkspace(
-    ShearLayerFit[], ShearLayerTrace[], (Int[], Int[]), zeros(Int, 0, 0), Float64[],
+    ShearLayerFit[], ShearLayerTrace[], (Int[], Int[]), zeros(Int, 0, 0), Float64[], Float64[], Int8[],
     (_LayerData(), _LayerData()), spzeros(0, 0), Int[], Float64[], Float64[], LayerStress()
 )
 
@@ -141,6 +146,9 @@ end
 
 "Weight along the segment: one at the midpoint, zero at one cell; the weights of a unit lattice add up to one."
 @inline _layer_window(s) = abs(s) < 1 ? cospi(s / 2)^2 : 0.0
+# The chords of a straight interface are at most sqrt(2) cells long and follow each other:
+# at every point of it their windows add up to cos^2(pi sqrt(2) / 4) = 0.197 or more.
+const _LAYER_COVERAGE = 0.19
 "Weight in the distance from the segment (in cells)."
 @inline function _layer_reach(z)
     z < 0 && return max(0.0, 1 + 2z)
@@ -162,17 +170,38 @@ end
     _wrapped_delta(x[2] - origin[2], mesh.extent[2], mesh.periodic[2]),
 )
 
-"Distances to segment `fit` of the ends of the wet part of face slot `i`. A cut face starts on the interface."
-@inline function layer_range(s, fit::ShearLayerFit, i)
+"The wet geometry `s` with `flags`, the end of every cut face at which the liquid lies (`_mimetic_face_sides!`)."
+@inline _layer_geometry(s, flags) = merge(s, (; flags))
+
+"Midpoint of the wet part of face slot `i` relative to the segment: distance (positive in the gas), arc length."
+@inline function _wet_midpoint(s, fit::ShearLayerFit, i)
     n = length(s.mesh.faces)
     f, p = mod1(i, n), cld(i, n)
     face = s.mesh.faces[f]
-    h = s.topology.area[f]
-    along = h * abs(fit.normal[3 - face.axis])
-    a = s.apertures[i]
-    a < 1 && s.apertures[f + (2 - p) * n] > 0 && return 0.0, a * along
-    z = layer_distance(fit, p, _layer_offset(s.mesh, face.center, fit.point)...)
-    return z - along / 2, z + along / 2
+    x = _layer_offset(s.mesh, face.center, fit.point)
+    # The interface beside a cut face tells at which end of the face its phase lies.
+    shift = (1 - s.apertures[i]) / 2 * s.topology.area[f]
+    (p == 1) == (s.flags[f] == _MIMETIC_LIQUID_LOW) && (shift = -shift)
+    x = face.axis == 1 ? (x[1], x[2] + shift) : (x[1] + shift, x[2])
+    tangent = layer_tangent(fit)
+    return fit.normal[1] * x[1] + fit.normal[2] * x[2], tangent[1] * x[1] + tangent[2] * x[2]
+end
+
+"""
+Distances to segment `fit`, into the phase, of the ends of the wet part of face slot `i`.
+A face cut by an interface that faces the same way as the segment is wet from that interface
+on: the chords of one interface then agree on its distances, although their lines do not
+pass through its cut. Any other face, such as one cut by the far side of a film, has the
+distances of its wet part from the line of the segment.
+"""
+@inline function layer_range(s, fit::ShearLayerFit, i)
+    n = length(s.mesh.faces)
+    f, p = mod1(i, n), cld(i, n)
+    across, a = fit.normal[3 - s.mesh.faces[f].axis], s.apertures[i]
+    width = a * s.topology.area[f] * abs(across)
+    a < 1 && (s.flags[f] == _MIMETIC_LIQUID_LOW ? across > 0 : across < 0) && return 0.0, width
+    z = (p == 1 ? -1.0 : 1.0) * _wet_midpoint(s, fit, i)[1]
+    return z - width / 2, z + width / 2
 end
 
 @inline function _layer_cell_ref(mesh, c)
@@ -242,15 +271,17 @@ function _layer_data!(work, s, field, Qt, segment)
         for v in (d.za, d.zb, d.slot, d.row, d.segment, d.coefficient, d.value, d.weight)
             empty!(v)
         end
+        d.reach = 0.0
         for c in work.cells[p]
             h = s.topology.spacing[c]
             x = _layer_centroid(s, field, c, p, point)
-            w = s.V[c, p] / h^2 * _layer_reach(layer_distance(fit, p, x...) / h) *
-                _layer_window((tangent[1] * x[1] + tangent[2] * x[2]) / h)
+            z = layer_distance(fit, p, x...) / h
+            share = s.V[c, p] / h^2 * _layer_window((tangent[1] * x[1] + tangent[2] * x[2]) / h)
+            w = share * _layer_reach(z)
             w > 1.0e-14 || continue
             push!(d.weight, w)
             r = length(d.weight)
-            value = 0.0
+            value = far = 0.0
             for e in 1:2
                 row = _aperture_row(c, p, e)
                 value += tangent[e] * work.velocity[row]
@@ -266,9 +297,14 @@ function _layer_data!(work, s, field, Qt, segment)
                         push!(d.za, za); push!(d.zb, zb)
                     end
                     push!(d.row, r); push!(d.segment, j); push!(d.coefficient, q)
+                    far = max(far, d.zb[j])
                 end
             end
             push!(d.value, value)
+            # How far the phase goes beside the segment, as far as the data show: to the far
+            # end of the faces of its cells. A sliver, or a cell behind the segment, counts
+            # by its share.
+            d.reach = max(d.reach, min(1.0, 10share * min(1.0, 1 + 2z)) * far)
         end
         isempty(d.weight) && return false
         resize!(d.shape, length(d.slot)); resize!(d.change, length(d.slot))
@@ -292,10 +328,10 @@ function _layer_shape!(d::_LayerData, D)
     return
 end
 
-# Residual of the fit and its gradient at log D_g = x and log D_l = x + y + ratio
-# after elimination of the linear parameters uI and T.
-function _layer_objective(data, mu, ratio, prior, x, y)
-    D = (exp(x + y + ratio), exp(x))
+# Residual of the fit and its gradient at u = log D_g and v = log D_l - ratio (equal for
+# layers of one age) after elimination of the linear parameters uI and T.
+function _layer_objective(data, mu, ratio, prior, u, v)
+    D = (exp(v + ratio), exp(u))
     scale = D[1] / mu[1] + D[2] / mu[2]
     S = Sb = Sbb = Su = Sbu = 0.0
     for p in 1:2
@@ -303,117 +339,150 @@ function _layer_objective(data, mu, ratio, prior, x, y)
         _layer_shape!(d, D[p])
         g = (p == 1 ? -1.0 : 1.0) * D[p] / mu[p] / scale
         @inbounds for r in eachindex(d.weight)
-            w, b, v = d.weight[r], g * d.mean[r], d.value[r]
-            S += w; Sb += w * b; Sbb += w * b^2; Su += w * v; Sbu += w * b * v
+            w, b, value = d.weight[r], g * d.mean[r], d.value[r]
+            S += w; Sb += w * b; Sbb += w * b^2; Su += w * value; Sbu += w * b * value
         end
     end
     det = S * Sbb - Sb^2
     T = det > 0 ? (S * Sbu - Sb * Su) / det : 0.0
     uI = (Su - T * Sb) / S
-    value = prior * y^2
-    gx, gy = 0.0, 2prior * y
+    value = prior * (v - u)^2
+    gu, gv = -2prior * (v - u), 2prior * (v - u)
     for p in 1:2
         d = data[p]
         g = (p == 1 ? -1.0 : 1.0) * D[p] / mu[p] / scale
-        # d log(D_p / scale): zero for x, the share of the other phase for y
+        # d log(D_p / scale) / dv = -d log(D_p / scale) / du: the share of the other phase
         share = p == 1 ? D[2] / mu[2] / scale : -D[1] / mu[1] / scale
         @inbounds for r in eachindex(d.weight)
             e = d.value[r] - uI - T * g * d.mean[r]
             value += d.weight[r] * e^2
             q = -2d.weight[r] * e * T * g
-            gx += q * d.slope[r]
-            gy += q * (share * d.mean[r] + (p == 1 ? d.slope[r] : 0.0))
+            gu += q * ((p == 2 ? d.slope[r] : 0.0) - share * d.mean[r])
+            gv += q * (share * d.mean[r] + (p == 1 ? d.slope[r] : 0.0))
         end
     end
-    return value, gx, gy, uI, T / scale, D
+    return value, gu, gv, uI, T / scale, D
 end
 
-# Global scan in one thickness (viscous thickness ratio), then Newton in both. The
-# phase means do not show how thin a layer inside one cell is. It is no thinner than
-# sqrt(4 nu h / |slip|): at least as old as the passage of a cell at the slip velocity.
-# With an infinitesimal slip it is thick, and its stress is left to the mesh.
+"Smooth step from 0 at `x <= 0` to 1 at `x >= 1`."
+@inline _fade(x) = (c = clamp(x, 0.0, 1.0); c^2 * (3 - 2c))
+
+# Step of x = (u, v) in the box lo..hi: Newton, and 0.3 down the gradient where the second
+# derivative is not positive. A variable on a bound stays there while the gradient or the
+# step leads out.
+function _layer_step(x, g, huu, huv, hvv, lo, hi)
+    outward(i, d) = d < 0 && x[i] <= lo[i] + 1.0e-9 || d > 0 && x[i] >= hi[i] - 1.0e-9
+    free_u, free_v = !outward(1, -g[1]), !outward(2, -g[2])
+    det = huu * hvv - huv^2
+    if free_u && free_v && huu > 0 && det > 0
+        d = (-(hvv * g[1] - huv * g[2]) / det, -(huu * g[2] - huv * g[1]) / det)
+        free_u, free_v = !outward(1, d[1]), !outward(2, d[2])
+        free_u && free_v && return d
+    end
+    return (
+        !free_u ? 0.0 : huu > 0 ? -g[1] / huu : -copysign(0.3, g[1]),
+        !free_v ? 0.0 : hvv > 0 ? -g[2] / hvv : -copysign(0.3, g[2]),
+    )
+end
+
+# Least squares in uI and T, and in x = (log D_g, log D_l - ratio) a scan along layers of
+# one age followed by Newton, each thickness between its own bounds. No thickness is above
+# 20 h, nor above 10 times the reach of the data of its phase: a thicker profile is nearly
+# straight where it was measured, and its amplitude is far from anything in the data. Data
+# that fill the reach of the fit end at least 2 h from the segment. The phase means
+# do not show how thin a layer inside one cell is: no thickness is below
+# sqrt(4 nu h / |slip|), at least as old as the passage of a cell at the slip velocity,
+# unless that is above the upper bound. A layer at its upper bound is no layer.
 function _layer_solve(data, mu, nu, h)
     sums = map(d -> (sum(d.weight), sum(r -> d.weight[r] * d.value[r], eachindex(d.weight))), data)
     S, Su = sums[1] .+ sums[2]
     mean = Su / S
     slip = abs(sums[2][2] / sums[2][1] - sums[1][2] / sums[1][1])
     spread = scale = 0.0
+    low, high = Inf, -Inf       # of the data
     for d in data, r in eachindex(d.weight)
         spread += d.weight[r] * (d.value[r] - mean)^2
         scale = max(scale, abs(d.value[r]))
+        # The value of a sliver is an extrapolation of its faces and may be anything: a cell
+        # with less than a tenth of the weight of a full one widens the range only by that share.
+        value = mean + min(1.0, 10d.weight[r]) * (d.value[r] - mean)
+        low, high = min(low, value), max(high, value)
     end
-    spread > (64eps() * scale)^2 * S || return nothing
+    spread > (64eps() * scale)^2 * S && data[1].reach > 0 && data[2].reach > 0 || return nothing
     ratio = log(nu[1] / nu[2]) / 2
     prior = 1.0e-3 * spread
-    hi = log(20.0h) + max(0.0, -ratio)
-    lo = min(log(4nu[2] * h / slip) / 2, hi)
+    widest = map(d -> log(min(20.0h, 10d.reach)), data)
+    hi = (widest[2], widest[1] - ratio)
+    lo = min.(log(4nu[2] * h / slip) / 2, hi)
+    fit(x) = _layer_objective(data, mu, ratio, prior, x[1], x[2])
     steps = 24
+    first_age, last_age = minimum(lo), maximum(hi)
     best, x = Inf, lo
     for i in 0:steps
-        z = lo + (hi - lo) * i / steps
-        value = _layer_objective(data, mu, ratio, prior, z, 0.0)[1]
+        z = clamp.(first_age + (last_age - first_age) * i / steps, lo, hi)
+        value = fit(z)[1]
         value < best * (1 - 1.0e-12) && ((best, x) = (value, z))
     end
-    y = 0.0
     e = 1.0e-4
-    value, gx, gy, uI, T, D = _layer_objective(data, mu, ratio, prior, x, y)
+    value, gu, gv, uI, T, D = fit(x)
     for _ in 1:40
-        xp = _layer_objective(data, mu, ratio, prior, x + e, y)
-        xm = _layer_objective(data, mu, ratio, prior, x - e, y)
-        yp = _layer_objective(data, mu, ratio, prior, x, y + e)
-        ym = _layer_objective(data, mu, ratio, prior, x, y - e)
-        hxx, hyy = (xp[2] - xm[2]) / 2e, (yp[3] - ym[3]) / 2e
-        hxy = (xp[3] - xm[3] + yp[2] - ym[2]) / 4e
-        det = hxx * hyy - hxy^2
-        dx, dy = if hxx > 0 && det > 0
-            -(hyy * gx - hxy * gy) / det, -(hxx * gy - hxy * gx) / det
-        else
-            -copysign(0.3, gx), hyy > 0 ? -gy / hyy : -copysign(0.3, gy)
-        end
-        limit = 0.5 / max(abs(dx), abs(dy), 0.5)
-        dx, dy = limit * dx, limit * dy
-        accepted = false
+        up, um = fit((x[1] + e, x[2])), fit((x[1] - e, x[2]))
+        vp, vm = fit((x[1], x[2] + e)), fit((x[1], x[2] - e))
+        huu, hvv = (up[2] - um[2]) / 2e, (vp[3] - vm[3]) / 2e
+        huv = (up[3] - um[3] + vp[2] - vm[2]) / 4e
+        d = _layer_step(x, (gu, gv), huu, huv, hvv, lo, hi)
+        # at most 0.5 in a logarithm, and not beyond a bound
+        room = map((x, d, lo, hi) -> d < 0 ? (lo - x) / d : d > 0 ? (hi - x) / d : Inf, x, d, lo, hi)
+        t = min(1.0, 0.5 / maximum(abs, d), minimum(room))
+        accepted, moved = false, 0.0
         for _ in 1:8
-            x1 = clamp(x + dx, lo, hi)
-            y1 = clamp(y + dy, max(-2.0, lo - x1), 2.0)
-            trial = _layer_objective(data, mu, ratio, prior, x1, y1)
+            next = clamp.(x .+ t .* d, lo, hi)
+            trial = fit(next)
             if trial[1] <= value
-                accepted = true
-                dx, dy = x1 - x, y1 - y
-                x, y = x1, y1
-                value, gx, gy, uI, T, D = trial
+                accepted, moved = true, maximum(abs, next .- x)
+                x = next
+                value, gu, gv, uI, T, D = trial
                 break
             end
-            dx, dy = dx / 2, dy / 2
+            t /= 2
         end
-        accepted && max(abs(dx), abs(dy)) > 1.0e-9 || break
+        accepted && moved > 1.0e-9 || break
     end
-    # Fade out where the profile does not explain the data (reversed or
-    # oscillating shear): those velocities belong to the bulk scheme.
-    unexplained = (value - prior * y^2) / spread
-    c = clamp(1 - unexplained / 0.1, 0.0, 1.0)
-    return uI, T, D, c^2 * (3 - 2c)
+    # Fade out where the profile does not explain the data (reversed or oscillating
+    # shear), extrapolates the velocity of the interface beyond them, or is as thick as
+    # it may be: those velocities belong to the bulk scheme.
+    unexplained = (value - prior * (x[2] - x[1])^2) / spread
+    overshoot = max(low - uI, uI - high, 0.0)
+    within = overshoot > 0 ? _fade(1 - overshoot / (0.1 * (high - low))) : 1.0
+    confidence = _fade(1 - unexplained / 0.1) * within * _fade(minimum(hi .- x) / 0.1)
+    return uI, T, D, confidence
 end
 
 # ---------------------------------------------------------------- all layers
 
 # Vector area of the interface in cut cell `c`, from liquid to gas: the surface of
-# the gas in a cell is closed. The chords of neighbouring cells need not meet; the
-# areas of the faces add up over cells.
-function _layer_area(s, c)
+# the gas in a cell is closed, walls included. The chords of neighbouring cells need
+# not meet; the areas of the faces add up over cells.
+function _layer_area(s, field, c)
     t, n = s.topology, length(s.mesh.faces)
     area = (0.0, 0.0)
     for q in 1:4, f in (t.sides[q, c], t.second[q, c])
-        f > 0 || continue
-        side = t.face_cells[1, f] == c ? 1.0 : -1.0
-        wet = s.apertures[n + f]
-        if insorted(f, s.grid)
-            # The interface lies on the face: gas if the liquid is on the other side.
-            i, j = t.face_cells[1, f], t.face_cells[2, f]
-            wet = (s.V[i, 1] > 0 ? j : i) == c ? 1.0 : 0.0
+        if f > 0
+            side = t.face_cells[1, f] == c ? 1.0 : -1.0
+            wet = s.apertures[n + f]
+            if insorted(f, s.grid)
+                # The interface lies on the face: gas if the liquid is on the other side.
+                i, j = t.face_cells[1, f], t.face_cells[2, f]
+                wet = (s.V[i, 1] > 0 ? j : i) == c ? 1.0 : 0.0
+            end
+            axis, flux = s.mesh.faces[f].axis, side * wet * t.area[f]
+        elseif f < 0
+            wall = s.mesh.boundary_faces[-f]
+            axis, flux = wall.axis, wall.side * _phase_boundary_face_apertures(field, -f)[2] * wall.area
+        else
+            continue
         end
-        flux = side * wet * t.area[f]
-        area = s.mesh.faces[f].axis == 1 ? (area[1] + flux, area[2]) : (area[1], area[2] + flux)
+        area = axis == 1 ? (area[1] + flux, area[2]) : (area[1], area[2] + flux)
     end
     return area
 end
@@ -428,14 +497,16 @@ weights: a quantity of face slot `i` is the sum over its traces of
 `weight * value(fits[fit], za, zb)`. The weights fall to zero 3.5 cells from the
 interface. Without shear, viscosity or enough cells there is no layer.
 """
-function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosity)
+function shear_layers!(work::ShearLayerWorkspace, wet, field, u, density, viscosity)
     empty!(work.fits); empty!(work.traces)
+    s = _layer_geometry(wet, _mimetic_face_sides!(work.flags, field, wet.topology, wet.apertures))
     Qt = work.gather = _cmdgfm_transpose!(work.gather, s.Q, work.index)
     all(>(0), viscosity) || return work
     n, nc = length(s.mesh.faces), size(s.V, 1)
     size(work.stamp, 1) == nc || (work.stamp = zeros(Int, nc, 2))
     fill!(work.stamp, 0)
     fill!(resize!(work.total, 2n), 0.0)
+    fill!(resize!(work.coverage, 2n), 0.0)
     mul!(resize!(work.velocity, 4nc), s.Q, u)
     nu = viscosity ./ density
     id = 0
@@ -463,7 +534,7 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
         hypot(chord...) > 0 || continue
         (x, y), normal = WetProjection.contact_chord(field, ref)
         h = s.topology.spacing[c]
-        area = _layer_area(s, c)
+        area = _layer_area(s, field, c)
         len = area[1] * normal[1] + area[2] * normal[2]
         len > 1.0e-6h || continue
         center = cellcenter(s.mesh, ref.block, ref.i, ref.j)
@@ -491,7 +562,8 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
         segment!(face.center, normal, len, up ? (i, j) : (j, i), whole)
     end
     for (k, trace) in pairs(work.traces)
-        w = trace.weight / work.total[trace.slot]
+        # A face that the segments barely reach takes only a part of their layer.
+        w = trace.weight / work.total[trace.slot] * min(1.0, work.coverage[trace.slot] / _LAYER_COVERAGE)
         z = (trace.za + trace.zb) / 2
         f = mod1(trace.slot, n)
         work.traces[k] = ShearLayerTrace(
@@ -505,7 +577,6 @@ end
 function _layer_traces!(work, s, fit, k, id, h)
     t = s.topology
     n = length(s.mesh.faces)
-    tangent = layer_tangent(fit)
     for p in 1:2, c in work.cells[p], q in 1:4, f in (t.sides[q, c], t.second[q, c])
         f > 0 || continue
         slot = f + (p - 1) * n
@@ -513,21 +584,15 @@ function _layer_traces!(work, s, fit, k, id, h)
         # Visit a face once: from its minus cell if that is a near cell.
         minus = t.face_cells[1, f]
         minus == c || work.stamp[minus, p] != id || continue
-        face = s.mesh.faces[f]
-        x = _layer_offset(s.mesh, face.center, fit.point)
         za, zb = layer_range(s, fit, slot)
-        # midpoint of the wet part: move from the face centre to distance (za + zb) / 2
-        shift = (za + zb) / 2 - layer_distance(fit, p, x...)
-        slope = (p == 1 ? -1.0 : 1.0) * fit.normal[3 - face.axis]
-        along = abs(slope) > 1.0e-12 ? shift / slope : 0.0
-        x = face.axis == 1 ? (x[1], x[2] + along) : (x[1] + along, x[2])
         # Between two interfaces the near one dominates, by far: the other one tells
         # only the velocity between them and must not dilute the layer.
         z = (za + zb) / 2h
-        w = fit.length * _layer_window((tangent[1] * x[1] + tangent[2] * x[2]) / h) *
-            _layer_extent(z) / (z^2 + 0.01)^2
+        window = _layer_window(_wet_midpoint(s, fit, slot)[2] / h)
+        w = fit.length * window * _layer_extent(z) / (z^2 + 0.01)^2
         w > 1.0e-14 * h || continue
         work.total[slot] += w
+        work.coverage[slot] += window
         push!(work.traces, ShearLayerTrace(slot, k, w, za, zb))
     end
     return
@@ -562,7 +627,8 @@ Velocity difference of the layers between slot `i` and its partner `j` for each
 pair `(i, j, stiffness)`, zero without a layer. Every fit gives the difference of
 its own profile, in which a uniform velocity cancels.
 """
-function layer_differences!(values, work::ShearLayerWorkspace, s, pairs)
+function layer_differences!(values, work::ShearLayerWorkspace, wet, pairs)
+    s = _layer_geometry(wet, work.flags)
     n = length(s.mesh.faces)
     index = fill!(resize!(work.index, 2n), 0)
     for (k, (i, _, _)) in enumerate(pairs)
@@ -613,7 +679,8 @@ while central transport carries Phi (u_i + u_j) / 2. With the residual of the fi
 averaged centrally, the difference is a flux of the layer alone. It is
 conservative, Galilean invariant and zero without shear.
 """
-function shear_layer_impulse!(work::ShearLayerWorkspace, s, flux, density, dt)
+function shear_layer_impulse!(work::ShearLayerWorkspace, wet, flux, density, dt)
+    s = _layer_geometry(wet, work.flags)
     Qt = work.gather
     impulse = fill!(resize!(work.impulse, size(s.Q, 1)), 0.0)
     n = length(s.mesh.faces)
@@ -621,6 +688,8 @@ function shear_layer_impulse!(work::ShearLayerWorkspace, s, flux, density, dt)
         fit = work.fits[trace.fit]
         f, p = mod1(trace.slot, n), cld(trace.slot, n)
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        # A flux moves momentum between cells that hold the phase: an empty one has no mass for it.
+        s.V[i, p] > 0 && s.V[j, p] > 0 || continue
         tangent = layer_tangent(fit)
         F = flux[p][f] * density[p]
         mean = layer_excess(fit, p, trace.za, trace.zb)

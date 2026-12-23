@@ -73,7 +73,7 @@ end
     rng = MersenneTwister(2)
     drop(x0, y0, r) = (x, y) -> hypot(x - x0, y - y0) - r
     stripe(p, q, offset, wave) = (x, y) ->
-        (0.25 - abs(mod(q * y - p * x - offset / 16 + wave / 16 * cospi(2x + 0.006), 1.0) - 0.5)) / hypot(p, q)
+    (0.25 - abs(mod(q * y - p * x - offset / 16 + wave / 16 * cospi(2x + 0.006), 1.0) - 0.5)) / hypot(p, q)
     levels = Tuple{Any, Float64}[(drop(0.4 + 0.2rand(rng), 0.4 + 0.2rand(rng), 0.15 + 0.2rand(rng)), NaN) for _ in 1:20]
     push!(levels, (drop(0.5, 0.5, 0.25), NaN), (drop(0.5, 0.5, 0.23), NaN))
     for (p, q) in ((0, 1), (1, 1), (1, 2), (3, 1)), offset in (0.0, 0.5, rand(rng)), wave in (0.0, 1.0e-6, 0.3)
