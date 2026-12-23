@@ -472,8 +472,8 @@ function _limit_phase_fluxes!(work::WYAdvectionWorkspace{T}, velocity::SlidingPh
     mesh = work.mesh
     nx, ny = mesh.block_size
     # What one cell holds back its neighbour does not get, which may then have too
-    # little itself. From the ninth pass on a cell gives only what it had at the
-    # start: it is right for good, so that the passes end.
+    # little itself. From the ninth pass on a cell gives only what it has without
+    # its neighbours: it is right for good, so that the passes end.
     for pass in 1:(8 + ncells(mesh))
         for b in eachindex(mesh.blocks), j in 1:ny, i in 1:nx
             ref = CellRef(b, i, j)
@@ -497,15 +497,17 @@ end
 # The share of its outflow of one phase that a cell holds back, and that phase.
 @inline function _held_share(work::WYAdvectionWorkspace{T}, cell, volume, fraction, strict) where {T}
     net, liquid_net, liquid_out, gas_out = _cell_volumes(work, cell)
-    # The dilation of the split update: rounding only for a solenoidal velocity.
-    liquid = volume * fraction + (fraction > 0.5) * net - liquid_net
+    # What the cell has of each phase: one of them takes the dilation of the split update.
+    full = fraction > 0.5
+    has = volume * fraction + full * net, volume * (one(T) - fraction) + !full * net
+    liquid = has[1] - liquid_net
     tolerance = 32eps(T) * (volume + liquid_out + gas_out)
     -tolerance <= liquid <= volume + tolerance && return zero(T), Int8(0)
     phase = liquid < 0 ? Int8(1) : Int8(2)
     out = phase == 1 ? liquid_out : gas_out
     iszero(out) && return zero(T), Int8(0)
     missing_volume = phase == 1 ? -liquid : liquid - volume
-    given = strict ? volume * (phase == 1 ? fraction : one(T) - fraction) : out - missing_volume
+    given = strict ? has[phase] : out - missing_volume
     return one(T) - clamp(given / out, zero(T), one(T)), phase
 end
 

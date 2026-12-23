@@ -41,20 +41,22 @@ function moving_wave_amplitude(; n = 16, V = 0.4, slip = 0.2, steps = 20)
     return amplitude() / initial
 end
 
-# A row of cells with prescribed volumes through its faces: cell 3 gives more liquid than
-# it holds, and with that its receiver, cell 4, would give more gas than it holds. Cut back
-# one after the other, what the two keep would depend on which of them comes first.
-# Returns the liquid through the faces; face `k` lies between cells `k` and `k + 1`.
-function limited_row(; mirrored)
-    n = 8
+# A row of cells with the liquid fractions `start` and prescribed volumes through its faces;
+# face `k` lies between cells `k` and `k + 1`. Returns the liquid through the faces that the
+# limiter leaves, and the fractions after the sliding.
+function limited_row(start, liquid, open; mirrored = false)
+    n = length(start)
     mesh = periodic_mesh(n)
     field = InterfaceField(mesh, (x, y) -> y - 0.5; lipschitz = 1.5)
     velocity = FaceVelocity(mesh)
     sliding = TP.SlidingPhases((velocity, velocity), mesh)
     work = WYAdvectionWorkspace(field, (velocity, velocity))
-    start = [0.5, 0.5, 0.2, 0.9, 0.5, 0.5, 0.5, 0.5]
-    liquid = [0.0, 0.0, 0.5, 0.1, 0.0, 0.0, 0.0, 0.0]
-    interior(sliding.fraction, 1)[:, 4] .= mirrored ? reverse(start) : start
+    place(k) = mirrored ? n + 1 - k : k
+    for (b, block) in pairs(mesh.blocks), i in 1:8, j in 1:8
+        center = block.origin .+ ((i, j) .- 0.5) ./ n
+        abs(center[2] - 3.5 / n) < 1.0e-12 || continue
+        interior(sliding.fraction, b)[i, j] = start[place(round(Int, center[1] * n + 0.5))]
+    end
     faces = zeros(Int, n)
     for (f, face) in pairs(mesh.faces)
         face.axis == 1 && abs(face.center[2] - 3.5 / n) < 1.0e-12 || continue
@@ -62,13 +64,13 @@ function limited_row(; mirrored)
         faces[mirrored ? mod1(n - k, n) : k] = f
     end
     volume, sign = 1 / n^2, mirrored ? -1 : 1
-    work.open_flux[faces] .= 0.4sign * volume
+    work.open_flux[faces] .= sign * volume .* open
     work.liquid_flux[faces] .= sign * volume .* liquid
     work.gas_flux[faces] .= work.open_flux[faces] .- work.liquid_flux[faces]
     TP._limit_phase_fluxes!(work, sliding)
     through = sign .* work.liquid_flux[faces] ./ volume
-    @test all(k -> 0 <= start[k] + through[mod1(k - 1, n)] - through[k] <= 1, 1:n)
-    return through
+    net = open .- circshift(open, 1)
+    return through, start .+ (start .> 0.5) .* net .+ circshift(through, 1) .- through
 end
 
 # Largest CFL number of a cell for the sweep velocities of the state prepared by `stable_timestep`.
@@ -96,8 +98,24 @@ end
     @test moving_wave_amplitude() < 1.3
 end
 
+# Cell 3 gives more liquid than it holds, and with that its receiver, cell 4, would give more
+# gas than it holds. Cut back one after the other, what the two keep would depend on which of
+# them comes first.
 @testset "sliding transport: the limiter does not depend on the order of the cells" begin
-    @test limited_row(; mirrored = false) ≈ limited_row(; mirrored = true) atol = 1.0e-12
+    start = [0.5, 0.5, 0.2, 0.9, 0.5, 0.5, 0.5, 0.5]
+    liquid = [0.0, 0.0, 0.5, 0.1, 0.0, 0.0, 0.0, 0.0]
+    (through, fraction), (mirrored, _) = (limited_row(start, liquid, fill(0.4, 8); mirrored) for mirrored in (false, true))
+    @test through ≈ mirrored atol = 1.0e-12
+    @test all(0 .<= fraction .<= 1)
+end
+
+# Twelve almost empty cells pass on liquid that none of them has: that shows from one cell to
+# the next. The last one gives to a cell that also contracts by the gas that slides in.
+@testset "sliding transport: a cell gives no liquid that it loses by contraction" begin
+    start = [fill(0.01, 12); 0.55; 0.2; 0.0; 0.0]
+    liquid = [fill(0.4, 12); 0.5; 0.0; 0.0; 0.0]
+    open = [fill(0.4, 11); 0.9; 0.5; 0.0; 0.0; 0.0]
+    @test all(x -> -1.0e-12 <= x <= 1 + 1.0e-12, last(limited_row(start, liquid, open)))
 end
 
 @testset "sliding transport: the time step bound covers the velocities of the sweeps" begin
