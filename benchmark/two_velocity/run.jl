@@ -6,7 +6,7 @@
 #
 #   --tier=1,2,3          tiers to run (default 1)
 #   --methods=a,b,...     default: cmdgfm, cmdgfm_constant, mimetic, one_velocity
-#                         opt-in: flux_mimetic, flux_mimetic_weighted, geometric_mimetic
+#                         opt-in: flux_mimetic, geometric_mimetic
 #                         (tier 1 has no one-velocity cases)
 #   --resolutions=32,64   tier-1 resolutions (default 32,64,128)
 #   --impact=32:1,64:1    tier-3 impact cases n:member (default 32:1,...,32:5,64:1)

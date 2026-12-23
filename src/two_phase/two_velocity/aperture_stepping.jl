@@ -47,7 +47,7 @@ end
         nonzeros(M)[first(old)] == nonzeros(N)[first(new)]
 end
 
-function _aperture_transport(old, new, wy, u, work = nothing, limit = 500, correction = nothing)
+function _aperture_transport(old, new, wy, u, work = nothing, limit = 500)
     before, after = old.metric, new.metric
     flux = (wy.liquid_flux, wy.gas_flux)
     # Identifying normals is not the disappearance of a phase. Keep both
@@ -55,7 +55,6 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500, corre
     M, N = before.M, after.M
     if isnothing(work)
         C = WetTransport.transport(old.s, new.s, before, after, flux)
-        isnothing(correction) || (C += correction)
         a = isempty(old.shared) ? old.slots : [old.slots; old.shared .+ length(old.s.mesh.faces)]
         b = isempty(new.shared) ? new.slots : [new.slots; new.shared .+ length(new.s.mesh.faces)]
         rhs = M * u
@@ -78,7 +77,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500, corre
             (old.s.apertures[j] > 0 || new.s.apertures[j] > 0) && push!(slots, j)
         end
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
-        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs, correction)
+        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
         reduced = resize!(work.rhs, length(slots))
@@ -124,20 +123,6 @@ function _aperture_step!(
     w = state.projection_workspace
     geometry_prepared || _check_transport_timestep(velocity, typeof(dt), solver, workspace, dt, model)
     old = w.op
-    # Freeze on the old wet supports. The correction never enters a VOF
-    # sweep, the restored phase fluxes or the pressure constraint.
-    coupling = model.interphase_drag
-    correction = if coupling isa LayerShear && !all(iszero, model.dynamic_viscosity)
-        grid = _layer_grid!(w.solvers, old.s)
-        if coupling.momentum_correction
-            _layer_momentum(old, w.start, grid, model.dynamic_viscosity, dt, time)
-        end
-    end
-    projection = model.pressure_projection
-    if projection isa FluxMimeticProjection && projection.variance_flux
-        variance = _variance_flux_momentum(old, w.start, model.interface, dt)
-        correction = isnothing(correction) ? variance : correction + variance
-    end
     circulation = w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
     _advect_transport_substep!(
@@ -147,7 +132,7 @@ function _aperture_step!(
     isnothing(circulation) || _restore_slip_curl!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward
     op = _aperture_operator!(state)
-    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit, correction)
+    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
         _body_force_substep!(state.convected, dt, time + dt / 2, force)

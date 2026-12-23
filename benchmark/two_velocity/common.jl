@@ -25,7 +25,6 @@ const DEFAULT_METHODS = [
 const METHODS = [
     DEFAULT_METHODS...,
     Method(:flux_mimetic, "Flux MM", FluxMimeticProjection()),
-    Method(:flux_mimetic_weighted, "Flux MM (wet residual)", FluxMimeticProjection(; fitted_residual = :geometric)),
     Method(:geometric_mimetic, "Geometric MM", GeometricMimeticProjection()),
 ]
 

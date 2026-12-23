@@ -43,8 +43,10 @@ physics = TwoPhase(
 [`OneVelocityModel`](@ref) stores one face velocity and is the default. It is
 appropriate when a shared interfacial velocity is the intended closure.
 
-[`TwoVelocityModel`](@ref) stores separate intrinsic phase velocities.
-The following specifies its default pressure projection and viscous coupling:
+[`TwoVelocityModel`](@ref) stores separate intrinsic phase velocities. Its two
+independent numerical choices, the pressure projection and the viscous
+coupling of the phases across the interface ([`InterphaseDrag`](@ref)), are
+explicit:
 
 ```julia
 velocity_model = TwoVelocityModel(
@@ -53,11 +55,6 @@ velocity_model = TwoVelocityModel(
 )
 flow = FlowSimulation(mesh, physics; velocity_model)
 ```
-
-Set `interphase_drag=nothing` to omit the additional slip traction.
-For a single layer in a free-slip channel, Flux MM also offers a
-[cut-layer shear stress](choosing-a-model.md#Experimental-aperture-methods)
-instead of the mixture shear and drag.
 
 The two-velocity model transports the physical interface through the frozen
 liquid and gas subfaces; see

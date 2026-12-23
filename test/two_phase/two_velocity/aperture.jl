@@ -753,73 +753,6 @@ function folded_apertures()
     return @test Q * result.u ≈ [speed; speed] atol = tol
 end
 
-function fitted_cell_inertia()
-    mesh = BlockTreeMesh(; base_mesh = (4, 4), block_size = (4, 4), periodic = (true, true))
-    field = InterfaceField(mesh; init = 0.5)
-    fraction = interior(field.fraction, 1)
-    fraction[1, 1] = 1
-    fraction[3, 3] -= 1 / 64
-    fraction[4, 2] += 1 / 32
-    density = (8.0, 1.0)
-    @test_throws ArgumentError FluxMimeticProjection(; fitted_residual = :unknown)
-    projection = FluxMimeticProjection(; fitted_residual = :geometric)
-    op = TP.WetProjection.assemble(field; density, projection)
-    s = op.s
-    control = TP.WetProjection.assemble(field; density)
-    @test control.s.Q == s.Q && control.D == op.D && control.carrier == op.carrier
-    @test norm(control.M - op.M, Inf) > 1.0e-3 * norm(control.M, Inf)
-    physics = TwoPhase(field; density, dynamic_viscosity = (0.0, 0.0))
-    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(projection))
-    state = TP._two_velocity_flow_workspace!(flow.workspace.two_phase, flow.system.two_phase)
-    @test TP._aperture_operator!(state).M ≈ op.M rtol = 128eps()
-    n, h = length(mesh.faces), 1 / 4
-    face(x, y) = only(findall(f -> f.center == (x * h, y * h), mesh.faces))
-    bottom = face(3.5, 2)
-    c = s.topology.face_cells[2, bottom]
-    _, right, top, left = s.topology.sides[:, c]
-    # Round-off in the small, well-conditioned SVD and 16-cell energy sum.
-    tol = 128eps()
-    @test s.fitted > 0
-    for p in 1:2
-        slots = [left, right, bottom, top] .+ (p - 1) * n
-        a, b, d, e = s.apertures[slots]
-        # Cartesian traces -> outward fluxes, including the closing edge
-        # carrying the negative sum. Fit a constant vector to all five fluxes.
-        H = [Diagonal([-a, b, -d, e]); [a -b d -e]]
-        N = [1 0; 1 0; 0 1; 0 1]
-        F = H * N
-        R = H - F * (pinv(F) * H)
-        # In this folded cell the fitted velocity averages opposing traces.
-        # Only this cell couples the top to the other three faces: ties
-        # link parallel faces only, and both y openings are half a face.
-        B = (N * N' + R' * R) / 2
-        @test s.M[slots[1:3], slots[4]] ≈ density[p] * h^2 * B[1:3, 4] rtol = tol
-
-        # A rigid translation of either phase pays only its VOF mass.
-        u = zeros(2n)
-        for f in eachindex(mesh.faces)
-            i = f + (p - 1) * n
-            s.apertures[i] > 0 && (u[i] = (0.6, -0.8)[mesh.faces[f].axis])
-        end
-        @test dot(u, op.metric.M, u) ≈ density[p] * sum(s.V[:, p]) rtol = tol
-    end
-
-    # A thin liquid strip above a full row. Its two x traces tie to the
-    # full row, not each other. In units of ρh² the mean costs δ(u+v)²/4
-    # and the closed flux residual costs δ²(u-v)²/2, not (u-v)²/4.
-    δ = 2.0^-36
-    # Keep this strip below the Gram rank threshold but above VOF cleanup.
-    thin = InterfaceField(mesh; fraction_floor = δ / 2)
-    fraction = interior(thin.fraction, 1)
-    fraction[:, 1] .= 1
-    fraction[:, 2] .= δ
-    strip = TP.WetProjection.assemble(thin; density, projection)
-    i, j = face(1, 1.5), face(2, 1.5)
-    @test strip.s.apertures[[i, j]] ≈ [δ, δ] atol = tol
-    # Absolute round-off from replacing the order-one Gram weight.
-    return @test strip.metric.M[i, j] / (density[1] * h^2) ≈ δ / 4 - δ^2 / 2 atol = tol
-end
-
 function folded_film(film)
     n = 16
     h = 1 / n
@@ -981,7 +914,6 @@ end
         end
         @testset "Grazing slip carrier" grazing_carrier()
         @testset "Local inertia on a folded interface" folded_apertures()
-        @testset "Flux MM fitted-cell inertia" fitted_cell_inertia()
         @testset "Folded film in phase $p" for p in 1:2
             folded_film(p)
         end

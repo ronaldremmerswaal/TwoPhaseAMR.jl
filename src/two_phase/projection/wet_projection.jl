@@ -369,7 +369,6 @@ M, D and carrier operate on the independent unknowns (columns of lift).
 """
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
-        projection::TP.FluxMimeticProjection = TP.FluxMimeticProjection(),
         topology = nothing, factor_in_solver = false, scratch = nothing,
         previous = nothing, work = WG.AssemblyScratch()
     )
@@ -377,7 +376,7 @@ function assemble(
         previous = nothing
     end
     s = WG.assemble(
-        field; density, margin, projection, topology, scratch, work,
+        field; density, margin, topology, scratch, work,
         previous = isnothing(previous) ? nothing : previous.s
     )
     shared = shared_normals(s)
@@ -414,8 +413,7 @@ function assemble(
         carrier = WG.product!(old_carrier, work.full, lift, scratch)
     end
     D = WG.product!(isnothing(previous) ? nothing : previous.D, s.D, carrier, scratch)
-    op = (; s, metric, lift, slots, shared, M, D, carrier)
-    return projection.paired_inertia ? TP.PairedInertia.reframe(op, field) : op
+    return (; s, metric, lift, slots, shared, M, D, carrier)
 end
 
 # Anchor the largest open cell in each connected component, breaking
