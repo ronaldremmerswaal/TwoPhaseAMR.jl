@@ -25,18 +25,61 @@ function _aperture_prepare!(velocity, state, op, model)
     _aperture_carrier!(w.carrier, op, u)
     if model.interphase_drag isa ShearLayer
         shear_layers!(w.layer, op.s, model.interface, u, model.density, model.dynamic_viscosity)
-        # The sweeps move the interface with its own velocity, which the phase
-        # velocities do not bound: the time step has to.
-        V = w.sliding.interface
-        interface_velocity!(
-            V.interior, w.layer, op.s, w.carrier, _current_phase_face_apertures!(model.interface),
-            w.sliding.resolved
-        )
-        return w.carrier, 0.5 / stable_timestep(V, state.advection; cfl = 0.5)
+        rate = _split_sliding!(w.sliding, w.layer, w.circulation, op, model.interface, u)
+        # The sweep velocities are not bounded by those of the phases: the time step has to be.
+        return w.carrier, max(rate, 0.5 / stable_timestep(w.sliding.sweep, state.advection; cfl = 0.5))
     end
     rate = isnothing(w.circulation) ? 0.0 :
         _subtract_slip_curl!(w.circulation, w.carrier, op, state.projection_solver.interface, u)
     return w.carrier, rate
+end
+
+# Split the flow of each phase into what slides along the interface, the layers and the
+# circulation of the slip that they leave, and what the sweeps carry. Returns the largest
+# rate of the circulation.
+function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, u)
+    (; phases, sweep, slide, interface, rest) = sliding
+    (; apertures, topology) = op.s
+    n = length(interface)
+    layer_flow!(slide, layer, op.s)
+    copyto!(rest, u)
+    fill!(interface, 0.0)
+    for p in 1:2, f in 1:n
+        i = f + (p - 1) * n
+        velocity = phases[p].interior[f]
+        if apertures[i] > 0
+            excess = slide[p][f] / (apertures[i] * topology.area[f])
+            velocity -= excess
+            rest[i] -= excess
+            interface[f] += apertures[i] * velocity
+        end
+        sweep[p].interior[f] = velocity
+    end
+    _take_from_upstream!(slide, phases, op.s, field)
+    rate = _subtract_slip_curl!(circulation, sweep, op, field, rest)
+    for p in 1:2
+        slide[p] .+= circulation.z[p]
+    end
+    return rate
+end
+
+# The phases take what their upstream cell has on their part of the face, as in the sweeps.
+# The two cells of a face need not agree on its wet parts, and the capillary force does the
+# work of these volumes (`_mimetic_booked_carriers`): with the mean of the two cells the
+# interface would gain energy, and corrugations of a flat interface would grow.
+function _take_from_upstream!(slide, phases, s, field)
+    n = length(s.mesh.faces)
+    for (f, face) in pairs(s.mesh.faces)
+        al, ag = s.apertures[f], s.apertures[n + f]
+        al > 0 && ag > 0 || continue
+        flow = slide[1][f], slide[2][f]
+        donor(p) = phases[p].interior[f] >= 0 ? face.minus : face.plus
+        liquid = flow[1] / al * _mimetic_carried_liquid(field, face, f, donor(1), true, al) +
+            flow[2] / ag * _mimetic_carried_liquid(field, face, f, donor(2), false, ag)
+        slide[1][f] = liquid
+        slide[2][f] = flow[1] + flow[2] - liquid
+    end
+    return slide
 end
 
 function _timestep_bound(
@@ -119,10 +162,10 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer
     return v
 end
 
-# Each phase circulation sums to zero over the whole boundary of every
-# cell, not over a single split sweep. Restore it only after BOTH sweeps.
-# This changes transported momentum, not the new phase masses.
-function _restore_slip_curl!(wy, z, dt)
+# Volumes `dt z[p]` of the phases that the sweeps did not carry. A phase circulation sums
+# to zero over the whole boundary of every cell, not over a single split sweep: restore it
+# only after BOTH sweeps. It changes the transported momentum, not the new phase masses.
+function _add_phase_volumes!(wy, z, dt)
     for i in eachindex(wy.open_flux)
         l = dt * z[1][i]
         g = dt * z[2][i]
@@ -147,12 +190,15 @@ function _aperture_step!(
     circulation = layered ? nothing : w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
     order = phase.forward ? (1, 2) : (2, 1)
-    layered && layer_shifts!(w.layer, old.s, w.sliding.interface.interior, dt)
+    if layered
+        layer_shifts!(w.layer, old.s, w.sliding.interface, dt)
+        layer_confidence!(w.layer, 2length(old.s.mesh.faces))
+    end
     _advect_transport_substep!(
         model.interface, layered ? w.sliding : w.carrier, dt, state.advection;
-        scalars = model.scalars, sweep_order = layered ? (order,) : order
+        scalars = model.scalars, sweep_order = order
     )
-    isnothing(circulation) || _restore_slip_curl!(state.advection, circulation.z, dt)
+    isnothing(circulation) || _add_phase_volumes!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward
     op = _aperture_operator!(state)
     flux = (state.advection.liquid_flux, state.advection.gas_flux)

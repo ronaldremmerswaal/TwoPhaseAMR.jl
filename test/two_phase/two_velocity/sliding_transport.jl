@@ -14,8 +14,8 @@ function moving_wave_amplitude(; n = 16, V = 0.4, slip = 0.2, steps = 20)
     field = InterfaceField(mesh, (x, y) -> max(0.25 - y, y - 0.5 + 0.4h - 0.05h * cospi(4x)); lipschitz = 1.5)
     liquid, gas = FaceVelocity(mesh), FaceVelocity(mesh)
     sliding = TP.SlidingPhases((liquid, gas), mesh)
-    for (f, face) in pairs(mesh.faces)
-        sliding.interface.interior[f] = face.axis == 1 ? 0.0 : V
+    for sweep in sliding.sweep, (f, face) in pairs(mesh.faces)
+        sweep.interior[f] = face.axis == 1 ? 0.0 : V
     end
     work = WYAdvectionWorkspace(field, (liquid, gas))
     function amplitude()
@@ -31,11 +31,12 @@ function moving_wave_amplitude(; n = 16, V = 0.4, slip = 0.2, steps = 20)
         TP._freeze_phase_apertures!(field, work)
         al, ag = TP._current_phase_face_apertures!(field)
         for (f, face) in pairs(mesh.faces)
-            liquid.interior[f] = face.axis == 1 ? slip : V
-            # no net volume of the slip through a face
-            gas.interior[f] = face.axis == 2 ? V : al[f] > 0 && ag[f] > 0 ? -al[f] * slip / ag[f] : 0.0
+            face.axis == 1 || continue
+            sliding.slide[1][f] = al[f] * slip * h
+            # no net volume of the slip through a cut face
+            sliding.slide[2][f] = al[f] > 0 && ag[f] > 0 ? -al[f] * slip * h : 0.0
         end
-        TP._advect_transport_substep!(field, sliding, h, work; sweep_order = (isodd(k) ? (1, 2) : (2, 1),))
+        TP._advect_transport_substep!(field, sliding, h, work; sweep_order = isodd(k) ? (1, 2) : (2, 1))
     end
     return amplitude() / initial
 end
@@ -70,20 +71,18 @@ function limited_row(; mirrored)
     return through
 end
 
-# Largest CFL number of a cell for the interface velocity of the state prepared by `stable_timestep`.
+# Largest CFL number of a cell for the sweep velocities of the state prepared by `stable_timestep`.
 function interface_cfl(flow, dt)
     state = flow.workspace.two_phase.two_velocity[]
     w, work = state.projection_workspace, state.advection
-    model = flow.system.two_phase
-    mesh = model.interface.mesh
-    V = zeros(length(mesh.faces))
-    TP.interface_velocity!(V, w.layer, w.op.s, w.carrier, TP._current_phase_face_apertures!(model.interface))
+    mesh = flow.system.two_phase.interface.mesh
+    apertures = TP._current_phase_face_apertures!(flow.system.two_phase.interface)
     worst = 0.0
     for cell in 1:ncells(mesh)
         inflow = outflow = 0.0
-        for k in work.cell_face_offsets[cell]:(work.cell_face_offsets[cell + 1] - 1)
+        for k in work.cell_face_offsets[cell]:(work.cell_face_offsets[cell + 1] - 1), p in 1:2
             f = work.cell_faces[k]
-            out = work.cell_face_orientations[k] * V[f] * mesh.faces[f].area
+            out = work.cell_face_orientations[k] * apertures[p][f] * w.sliding.sweep[p].interior[f] * mesh.faces[f].area
             outflow += max(out, 0)
             inflow += max(-out, 0)
         end
@@ -101,7 +100,7 @@ end
     @test limited_row(; mirrored = false) ≈ limited_row(; mirrored = true) atol = 1.0e-12
 end
 
-@testset "sliding transport: the time step bound covers the interface velocity" begin
+@testset "sliding transport: the time step bound covers the velocities of the sweeps" begin
     # A drop falls onto a pool: after a few steps the interface moves faster than the phases.
     mesh = BlockTreeMesh(; base_mesh = (32, 32), block_size = (8, 8), periodic = (false, false))
     field = InterfaceField(mesh, (x, y) -> min(hypot(x - 0.5, y - 0.65) - 0.12, y - 0.3); lipschitz = 1.5)

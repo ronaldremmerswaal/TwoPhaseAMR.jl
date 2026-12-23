@@ -3,18 +3,21 @@
 
 Closure of `TwoVelocityModel` for shear layers on the interface that the mesh
 does not resolve, in place of [`InterphaseDrag`](@ref); requires
-[`FluxMimeticProjection`](@ref) and two viscous phases, without embedded solids.
+[`FluxMimeticProjection`](@ref) and two viscous phases.
 
 Every interface segment carries a two-fluid Rayleigh layer (error-function
 profiles with continuous velocity and traction) that is fitted in every step to
 the phase velocities of the cells within 2.5 cells of the segment. The layer
 supplies what the phase averages do not contain: the momentum flux of the
-velocity variation inside a cell, the velocity of the fluid that crosses a face
-inside the layer, and the tangential stresses. The remainder of the velocity
-field, which the layer does not represent, keeps the discretisation of the bulk.
+velocity variation inside a cell, the volumes that slide along the interface
+while it moves, and the tangential stresses. The remainder of the velocity
+field, which the layer does not represent, keeps the discretisation of
+[`FluxMimeticProjection`](@ref); without shear nothing else is left.
 For a layer that the mesh resolves, thicker than about three cells, the stresses
 are left to that discretisation; the momentum flux of the profile and the velocity
-of the interface still use it. A thickness near 20 cells, or near 10 times the
+of the interface still use it. Wet parts of a face too small for a velocity of
+their own follow the layer, or their neighbour where there is no layer. A
+thickness near 20 cells, or near 10 times the
 reach of its phase's data, or an interface velocity outside the data, switches the
 layer off. Phase averages do not show how thin a layer inside one cell is: the fit
 takes no layer to be thinner than `sqrt(4ν h / |slip|)`, at least as old as the

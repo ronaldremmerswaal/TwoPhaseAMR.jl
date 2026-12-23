@@ -26,6 +26,9 @@
 # and conserves momentum for any fit. The stresses of a thin straight Rayleigh layer
 # and those of a linear flow with a kink are exact in every cell and phase, at any
 # slope, density and viscosity; a rotation has none.
+#
+# What the stress cannot tell, how the growth of an inclined layer changes the face
+# velocities beyond those of the cells, is a small force of its own (`layer_growth!`).
 
 """
 Linear forms `values . x[slots]` in compressed rows and the weights of their squares.
@@ -87,7 +90,8 @@ end
 "The layer of a segment in the operator."
 struct _LayerShape
     D::NTuple{2, Float64}   # thicknesses, averaged over the step
-    weight::Float64         # c_k
+    unresolved::Float64     # 0 where the mesh resolves the layer, else up to 1
+    weight::Float64         # c_k, with the confidence
     traction::Float64       # per unit jump, 1 / J_k
 end
 
@@ -157,7 +161,7 @@ end
 # ---------------------------------------------------------------- cell velocities
 
 # Traction on a thin part would reach its phase through faces of very different
-# aperture where the interface crosses a grid line. A part below a tenth of a cell
+# aperture where the interface crosses a grid line. A part below a fiftieth of a cell
 # therefore hands its stress, gradually, to its thicker neighbours of the same
 # phase: it enters all differences with their velocity. All of them take a share:
 # next to a corner two can be equally thick, and the smallest wave would choose. A
@@ -168,7 +172,7 @@ function _layer_support!(w, s, Qt)
     empty!(w.parts)
     for p in 1:2, c in axes(w.range, 1)
         first, total = length(w.parts) + 1, 0.0
-        x = 10s.V[c, p] / t.spacing[c]^2
+        x = 50s.V[c, p] / t.spacing[c]^2
         own = 0 < x < 1 ? x^2 * (3 - 2x) : 1.0
         x > 0 && !complete(c, p) && (own = 0.0)
         push!(w.parts, (c, own))
@@ -363,7 +367,8 @@ function _layer_shapes!(w, s, Qt, fits, mu, nu, dt)
         # The phases count by their share of the jump.
         thickness = (D[1]^2 / mu[1] + D[2]^2 / mu[2]) / (D[1] / mu[1] + D[2] / mu[2])
         x = clamp((3 - thickness / s.topology.spacing[fit.cells[1]]) / 2, 0.0, 1.0)
-        push!(w.shapes, _LayerShape(D, jump > 0 ? fit.confidence * x^2 * (3 - 2x) : 0.0, 1 / jump))
+        unresolved = jump > 0 ? x^2 * (3 - 2x) : 0.0
+        push!(w.shapes, _LayerShape(D, unresolved, fit.confidence * unresolved, 1 / jump))
     end
     return
 end
@@ -773,11 +778,14 @@ function _shear_layer_viscous_step!(u, op, model, phase, dt, layer, limit)
     stats.preconditioner = :block_jacobi
     stats.cycles = 0
     x = u[op.slots]
+    growth = layer_growth!(zeros(length(u)), layer, op.s, op.metric, model.density, model.dynamic_viscosity, dt)
+    force = op.lift' * growth
+    force ./= dt
     first_stage, second_stage, rhs = map(v -> resize!(v, length(x)), w.vectors[5:7])
-    _layer_stress_add!(fill!(rhs, 0.0), w, diffusion, x, -1.0)
+    _layer_stress_add!(copyto!(rhs, force), w, diffusion, x, -1.0)
     _layer_solve!(first_stage, A, B, rhs, stats, 1.0e-12, limit)
     @. second_stage = x + (1 - g) * dt * first_stage
-    _layer_stress_add!(fill!(rhs, 0.0), w, diffusion, second_stage, -1.0)
+    _layer_stress_add!(copyto!(rhs, force), w, diffusion, second_stage, -1.0)
     _layer_solve!(second_stage, A, B, rhs, stats, 1.0e-12, limit)
     @. x += dt * ((1 - g) * first_stage + g * second_stage)
     return mul!(u, op.lift, x)

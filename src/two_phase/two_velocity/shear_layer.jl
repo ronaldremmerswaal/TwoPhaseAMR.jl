@@ -72,6 +72,7 @@ mutable struct ShearLayerWorkspace
     traces::Vector{ShearLayerTrace}
     dry::Vector{ShearLayerTrace}    # dry slots that the interface may reach in a step
     shift::Vector{Float64}          # way of each segment along its normal in the step
+    confidence::Vector{Float64}     # in the layers at every slot, for the slivers of the next geometry
     cells::NTuple{2, Vector{Int}}   # near cells of the current segment per phase
     stamp::Matrix{Int}
     total::Vector{Float64}          # weight sum per slot
@@ -87,7 +88,7 @@ mutable struct ShearLayerWorkspace
     stress::LayerStress
 end
 ShearLayerWorkspace() = ShearLayerWorkspace(
-    ShearLayerFit[], ShearLayerTrace[], ShearLayerTrace[], Float64[], (Int[], Int[]), zeros(Int, 0, 0),
+    ShearLayerFit[], ShearLayerTrace[], ShearLayerTrace[], Float64[], Float64[], (Int[], Int[]), zeros(Int, 0, 0),
     Float64[], Float64[], Int8[], (_LayerData(), _LayerData()), spzeros(0, 0), Int[], Float64[],
     Float64[], (Float64[], Float64[]), Float64[], LayerStress()
 )
@@ -699,31 +700,21 @@ function _layer_dry_traces!(work, s, fit, k, id, h)
 end
 
 """
-    interface_velocity!(velocity, work, s, phases, apertures[, resolved]) -> velocity
+    layer_flow!(flow, work, s) -> flow
 
-Velocity of the interface on the faces around it: the flow through the face without
-the excess of the fitted layers over the velocity of the interface. It is uniform
-along a straight layer, and the flow itself where there is no layer. `resolved[p]`
-receives the part of the flow of phase `p` that the layers carry.
+Volume of phase `p` per time that the fitted layers move through every face relative to
+the interface: what `flow[p]` lacks of the flow of the phase moves with the interface.
 """
-function interface_velocity!(velocity, work::ShearLayerWorkspace, s, phases, apertures, resolved = nothing)
-    for f in eachindex(s.mesh.faces)
-        velocity[f] = 0.0
-        for p in 1:2
-            iszero(apertures[p][f]) || (velocity[f] += apertures[p][f] * phases[p].interior[f])
-        end
-    end
-    isnothing(resolved) || foreach(x -> fill!(x, 0.0), resolved)
+function layer_flow!(flow, work::ShearLayerWorkspace, s)
+    foreach(x -> fill!(x, 0.0), flow)
     n = length(s.mesh.faces)
     for trace in work.traces
         fit = work.fits[trace.fit]
         f, p = mod1(trace.slot, n), cld(trace.slot, n)
-        excess = trace.weight * apertures[p][f] *
+        flow[p][f] += trace.weight * s.apertures[trace.slot] * s.topology.area[f] *
             layer_tangent(fit)[s.mesh.faces[f].axis] * layer_excess(fit, p, trace.za, trace.zb)
-        velocity[f] -= excess
-        isnothing(resolved) || (resolved[p][f] += excess)
     end
-    return velocity
+    return flow
 end
 
 """
@@ -735,7 +726,7 @@ function layer_differences!(values, work::ShearLayerWorkspace, wet, pairs)
     s = _layer_geometry(wet, work.flags)
     n = length(s.mesh.faces)
     index = fill!(resize!(work.index, 2n), 0)
-    for (k, (i, _, _)) in enumerate(pairs)
+    for (k, (i, _)) in enumerate(pairs)
         index[i] = k
     end
     fill!(resize!(values, length(pairs)), 0.0)
@@ -780,6 +771,15 @@ function layer_shifts!(work::ShearLayerWorkspace, s, velocity, dt)
         work.shift[k] = dt * (fit.normal[1] * x / max(nx, 1) + fit.normal[2] * y / max(ny, 1))
     end
     return work.shift
+end
+
+"Confidence in the layers at each of the `n` slots, zero without a layer."
+function layer_confidence!(work::ShearLayerWorkspace, n)
+    fill!(resize!(work.confidence, n), 0.0)
+    for trace in work.traces
+        work.confidence[trace.slot] += trace.weight * work.fits[trace.fit].confidence
+    end
+    return work.confidence
 end
 
 # The way of the segment of a trace into the phase of its slot.
@@ -875,11 +875,56 @@ function layer_stabilisation!(rhs, work::ShearLayerWorkspace, wet, old_metric, n
     # R_new finish / 2 + R_old (finish / 2 - start)
     finish ./= 2
     start .= finish .- start
-    for (M, Q, x) in ((new_metric, new_Q, finish), (old_metric, s.Q, start))
-        mul!(rhs, M.M, x, 1.0, 1.0)
-        cellwise = mul!(resize!(work.cellwise, size(Q, 1)), Q, x)
-        cellwise .*= M.mass
-        mul!(rhs, Q', cellwise, -1.0, 1.0)
-    end
-    return rhs
+    _add_stabilisation!(rhs, work, new_metric, new_Q, finish)
+    return _add_stabilisation!(rhs, work, old_metric, s.Q, start)
 end
+
+"Add `R x` to `rhs`."
+function _add_stabilisation!(rhs, work, metric, Q, x)
+    mul!(rhs, metric.M, x, 1.0, 1.0)
+    cellwise = mul!(resize!(work.cellwise, size(Q, 1)), Q, x)
+    cellwise .*= metric.mass
+    return mul!(rhs, Q', cellwise, -1.0, 1.0)
+end
+
+"""
+    layer_growth!(rhs, work, wet, metric, density, viscosity, dt) -> rhs
+
+What the stress does not tell of layers that grow by viscosity during `dt`. It is the exact
+force on every cell part, but the face velocities of an inclined layer have more than their
+cell velocities: the first moments that the reconstruction leaves out
+(`shear_layer_impulse!`) and the part that the stabilisation sees (`layer_stabilisation!`).
+Both change with the thickness of the layer. Without them the stress would drive the faces
+of a flat layer at rest across the interface. The stress of the mesh acts on the faces
+themselves: the terms fade with the share of the layer in the stress (`work.stress`).
+"""
+function layer_growth!(rhs, work::ShearLayerWorkspace, wet, metric, density, viscosity, dt)
+    s = _layer_geometry(wet, work.flags)
+    n = length(s.mesh.faces)
+    impulse = fill!(resize!(work.impulse, size(s.Q, 1)), 0.0)
+    change = fill!(resize!(work.ends[1], 2n), 0.0)
+    for (; slot, fit, weight, za, zb) in work.traces
+        f, p = mod1(slot, n), cld(slot, n)
+        axis, a = s.mesh.faces[f].axis, s.apertures[slot]
+        now = work.fits[fit]
+        # the amplitude contains the confidence already
+        share = weight * work.stress.shapes[fit].unresolved * _layer_reach((za + zb) / 2s.topology.area[f])
+        share > 0 || continue
+        later = _grown(now, viscosity ./ density, dt)
+        change[slot] += share * layer_tangent(now)[axis] *
+            (layer_excess(later, p, za, zb) - layer_excess(now, p, za, zb))
+        rows = map(c -> _aperture_row(c, p, 3 - axis), (s.topology.face_cells[1, f], s.topology.face_cells[2, f]))
+        any(r -> isempty(nzrange(work.gather, r)), rows) && continue
+        m = share * density[p] * (_layer_moment(s, later, slot, za, zb, a) - _layer_moment(s, now, slot, za, zb, a))
+        impulse[rows[1]] -= m
+        impulse[rows[2]] += m
+    end
+    mul!(rhs, s.Q', impulse, 1.0, 1.0)
+    return _add_stabilisation!(rhs, work, metric, s.Q, change)
+end
+
+"The layer of `fit` after `dt`: a Rayleigh layer keeps its jump."
+@inline _grown(fit::ShearLayerFit, nu, dt) = ShearLayerFit(
+    fit.point, fit.normal, fit.length, fit.velocity, fit.traction, fit.amplitude,
+    sqrt.(fit.thickness .^ 2 .+ 4dt .* nu), fit.confidence, fit.cells
+)

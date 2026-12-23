@@ -75,8 +75,6 @@ end
 function _two_velocity_projection_workspace(s::ApertureSolver, model)
     w = _two_velocity_projection_workspace(s)
     if model.interphase_drag isa ShearLayer
-        isnothing(s.interface.geometry) ||
-            throw(ArgumentError("ShearLayer does not support embedded solids"))
         w.sliding = SlidingPhases(w.carrier, s.interface.mesh)
         w.tied = false
     end
@@ -118,8 +116,11 @@ function _aperture_operator!(s::ApertureSolver, w::ApertureWorkspace)
             # and work replay still read both ends of this time slab.
             op = WetProjection.assemble(
                 field; density = s.density, topology = pressure.topology,
-                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly, tied = w.tied
+                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly, tied = w.tied,
+                confidence = w.layer.confidence
             )
+            # It belongs to the step that has set it, and to its mesh.
+            empty!(w.layer.confidence)
             _wet_pressure_setup!(s, pressure, op, scratch)
             w.spare, w.op = w.op, op
         end

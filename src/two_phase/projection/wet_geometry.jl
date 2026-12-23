@@ -127,12 +127,14 @@ function ties!(add!, mesh, topology, apertures, density, inertia = nothing)
 end
 
 """Wet slots below half an aperture, each with the largest face of the same phase
-nearby as partner (the donor rule of `ties!`) and a stiffness that grows like
-`(SLIVER / a)^4` from zero at one half, per density and cell area: `(slot, partner,
-stiffness)`. A sliver has no velocity of its own: relative to its partner it moves
-with the fitted layer. There must be no threshold, where faces of almost equal
-aperture would be treated differently."""
-function slivers(s)
+nearby as partner (the donor rule of `ties!`) and a stiffness: `(slot, partner,
+stiffness)`. A sliver has no velocity of its own: relative to its partner it moves with
+the fitted layer. The stiffness grows like `(SLIVER / a)^4` from zero at one half, per
+density and cell area. There must be no threshold, where faces of almost equal aperture
+would be treated differently. Without a layer it is that of `ties!`, which fades with the
+`confidence` in the layers at the slot (empty: no layers): larger parts of a layer have a
+velocity of their own, and to hold them back would damp the waves that the layer feeds."""
+function slivers(s, confidence)
     n = length(s.mesh.faces)
     pairs = Tuple{Int, Int, Float64}[]
     for i in s.wet
@@ -144,8 +146,10 @@ function slivers(s)
         larger(g) = g > 0 && s.apertures[slot(g)] > a
         j = TP._mimetic_donor(s.topology, s.mesh, ring, slot, larger, s.apertures)
         j == 0 && continue
-        stiffness = (min(SLIVER / a, 30.0)^4 - (2 * SLIVER)^4) * s.density[p] * s.topology.area[f]^2
-        push!(pairs, (i, j, stiffness))
+        # A slot that has just become wet had no layer yet, its partner had.
+        c = isempty(confidence) ? 0.0 : max(confidence[i], confidence[j])
+        stiffness = min(SLIVER / a, 30.0)^4 - (2 * SLIVER)^4 + (1 - c) * (1 - 2a) * TP._MIMETIC_TIE_BETA
+        push!(pairs, (i, j, stiffness * s.density[p] * s.topology.area[f]^2))
     end
     return pairs
 end

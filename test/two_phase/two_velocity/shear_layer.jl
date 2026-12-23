@@ -214,11 +214,10 @@ end
             (x, y) -> hypot(x - center[1], y - center[2]) - 3h,
             (x, y, p, axis) -> p == 2 && axis == 1 ? 1.0 : 0.0; N = 32, viscosity = (1.0e-4, 1.0e-4)
         )
-        carrier = s.state.projection_workspace.carrier
-        SL._aperture_carrier!(carrier, s.op, s.u)
-        SL.interface_velocity!(
-            zeros(length(s.mesh.faces)), _fits(s), s.op.s, carrier, SL._current_phase_face_apertures!(s.interface)
-        )
+        w = s.state.projection_workspace
+        SL._aperture_carrier!(w.carrier, s.op, s.u)
+        SL._split_sliding!(w.sliding, _fits(s), w.circulation, s.op, s.interface, s.u)
+        w.sliding.interface
     end
     @test maximum(abs, velocities[1] - velocities[2]) < 0.05        # a gas stream of speed one
 end
@@ -357,12 +356,12 @@ end
     phases = (velocity, velocity)
     work = map(field -> WYAdvectionWorkspace(field, phases), (sweeps, sliding))
     alike = SL.SlidingPhases(phases, mesh)
-    copyto!(alike.interface.interior, velocity.interior)
+    foreach(sweep -> copyto!(sweep.interior, velocity.interior), alike.sweep)
     for order in ((1, 2), (2, 1), (1, 2), (2, 1))
         advect!(sweeps, phases, 0.01, work[1]; sweep_order = order)
         SL.reconstruct!(sliding)
         SL._freeze_phase_apertures!(sliding, work[2])
-        SL._advect_transport_substep!(sliding, alike, 0.01, work[2]; sweep_order = (order,))
+        SL._advect_transport_substep!(sliding, alike, 0.01, work[2]; sweep_order = order)
     end
     @test _distance(sliding.fraction, start) > 0.1
     @test _distance(sliding.fraction, sweeps.fraction) < 1.0e-12
@@ -428,6 +427,113 @@ end
         end
         @test maximum(maximum(r) - minimum(r) for r in values(rows)) < 5.0e-4
     end
+end
+
+# A layer that grows by viscosity changes more than the velocities of the cells when the
+# mesh cuts it obliquely. The faces must get the velocities of the grown layer.
+@testset "shear layer: viscosity gives an inclined layer the grown profile" begin
+    N = 32
+    h, dt = 1 / N, 0.2 / N
+    for (p, q) in ((1, 1), (1, 2)), D in (0.25h, 0.5h)
+        nu = 0.02D^2 / 4dt
+        layer(D) = _stripe_flow(Stripes(; p, q, offset = 0.3, D = (D, D), viscosity = (nu, nu)); N)
+        s, later = layer(D), layer(sqrt(D^2 + 4nu * dt))
+        # the slivers of a step know the confidence in the layers at its start
+        w = s.state.projection_workspace
+        SL.shear_layers!(w.layer, s.op.s, s.model.interface, s.u, s.model.density, s.model.dynamic_viscosity)
+        SL.layer_confidence!(w.layer, length(s.u))
+        w.op = nothing
+        op = SL._aperture_operator!(s.state)
+        u = SL._shear_layer_viscous_step!(copy(s.u), op, s.model, s.flow.workspace.two_phase, dt, w.layer, 500)
+        size(x) = sqrt(dot(x, op.metric.M * x))
+        @test size(u - later.u) < 0.03 * size(later.u - s.u)
+    end
+end
+
+@testset "shear layer: an inclined interface at rest does not creep" begin
+    N = 24
+    h, dt = 1 / N, 0.2 / N
+    D = 0.4h
+    nu = 0.02D^2 / 4dt
+    s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, D = (D, D), viscosity = (nu, nu)); N)
+    start = deepcopy(s.model.interface.fraction)
+    for _ in 1:60
+        step!(s.flow, dt; max_cycles = 500)
+    end
+    @test _distance(s.model.interface.fraction, start) < 1.0e-3
+end
+
+# Two cells of a column share the volume below the interface in a way that the height
+# functions do not see. The volumes that slide along the faces between such cells must be
+# those of which the capillary force takes the work.
+@testset "shear layer: volumes that slide do the work of the capillary force" begin
+    s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, D = (0.4, 0.4) ./ 32); N = 32)
+    field, mesh, w, work = s.model.interface, s.mesh, s.state.projection_workspace, s.state.advection
+    for b in eachindex(mesh.blocks)
+        a = interior(field.fraction, b)
+        for i in axes(a, 1), j in 1:(size(a, 2) - 1)
+            0 < a[i, j] < 1 && 0 < a[i, j + 1] < 1 || continue
+            a[i, j] -= 0.01
+            a[i, j + 1] += 0.01
+        end
+    end
+    op = SL._aperture_operator!(s.state)
+    SL._aperture_scatter!(s.flow.velocity, op, s.u)
+    velocity, _ = SL._aperture_prepare!(s.flow.velocity, s.state, op, s.model)
+    n, dt = length(mesh.faces), 1.0e-6s.h
+    exchange = map(1:n) do f
+        al, ag = op.s.apertures[f], op.s.apertures[n + f]
+        al > 0 && ag > 0 || return NaN
+        bl, bg = SL._mimetic_booked_carriers(field, mesh.faces[f], velocity, f, al, ag, s.model.density)
+        return bl * velocity[1].interior[f] + bg * velocity[2].interior[f]
+    end
+    SL._freeze_phase_apertures!(field, work)
+    SL._advect_transport_substep!(field, w.sliding, dt, work; sweep_order = (1, 2))
+    @test maximum(f -> isnan(exchange[f]) ? 0.0 : abs(work.liquid_flux[f] / (dt * s.h) - exchange[f]), 1:n) < 1.0e-3
+end
+
+# Gas slides over liquid above a curved bed, and against a cylinder in the interface.
+@testset "shear layer: next to a solid" for bed in (
+        (x, y) -> y - 0.2 - 0.1cospi(2x), (x, y) -> hypot(x - 0.5, y - 0.45) - 0.17,
+    )
+    mesh = BlockTreeMesh(; base_mesh = (32, 32), block_size = (8, 8), periodic = (true, false))
+    geometry = GeometryField(mesh, bed; lipschitz = 1.5)
+    field = InterfaceField(mesh, (x, y) -> y - 0.51 - 0.02cospi(2x); geometry, lipschitz = 1.5)
+    flow = FlowSimulation(
+        mesh, TwoPhase(field; density = (1.0, 0.01), dynamic_viscosity = (1.0e-4, 1.0e-5), surface_tension = 1.0e-3, gravity = (0.0, -1.0));
+        geometry, boundary = FreeSlip(), velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()),
+        velocity = ((x, y, t, axis) -> axis == 1 ? -0.2 : 0.0, (x, y, t, axis) -> axis == 1 ? 1.0 : 0.0)
+    )
+    project!(flow; max_cycles = 500)
+    volume() = diagnostic_value(PhaseVolume(), simulation_state(flow))
+    before = volume()
+    for _ in 1:15
+        step!(flow, 0.5stable_timestep(flow); max_cycles = 500)
+    end
+    @test maximum(abs, volume() .- before) < 1.0e-12
+    @test diagnostic_value(MaximumVelocity(), simulation_state(flow)) < 2
+end
+
+# The gas next to a drop in water-air conditions weighs nothing: what a sliver of it does on
+# its own would show as spurious currents.
+@testset "shear layer: a carried drop is quiet" begin
+    N, R, sigma = 24, 0.2, 1.0
+    mesh = BlockTreeMesh(; base_mesh = (N, N), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.5, y - 0.5) - R; lipschitz = 1)
+    flow = FlowSimulation(
+        mesh, TwoPhase(field; density = (1.0, 1.0e-3), dynamic_viscosity = (1.0e-3, 2.0e-5), surface_tension = sigma);
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()),
+        velocity = ntuple(_ -> (x, y, t, axis) -> (1.0, 0.5)[axis], 2)
+    )
+    worst = 0.0
+    for _ in 1:100
+        step!(flow, 0.5stable_timestep(flow); max_cycles = 500)
+        for p in 1:2, (f, face) in pairs(mesh.faces)
+            v = flow.velocity[p].interior[f]
+            isfinite(v) && (worst = max(worst, abs(v - (1.0, 0.5)[face.axis])))
+        end
+    end
+    @test worst < 2
 end
 
 @testset "shear layer: requirements" begin

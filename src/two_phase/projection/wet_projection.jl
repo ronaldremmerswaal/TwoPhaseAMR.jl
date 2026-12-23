@@ -370,12 +370,12 @@ M, D and carrier operate on the independent unknowns (columns of lift).
 a full cell relative to its phase. Otherwise parts move freely in `metric.M`,
 the inertia of the transport; `inertia` (`M` on the independent unknowns) adds
 the stiffness of the `slivers`, so that forces and pressure move a sliver with
-its partner.
+its partner; `confidence` is that in the layers at every slot.
 """
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
         topology = nothing, factor_in_solver = false, scratch = nothing,
-        previous = nothing, work = WG.AssemblyScratch(), tied = true
+        previous = nothing, work = WG.AssemblyScratch(), tied = true, confidence = Float64[]
     )
     if !isnothing(previous) && !TP._mimetic_topology_current(previous.s.topology, field.mesh)
         previous = nothing
@@ -394,7 +394,7 @@ function assemble(
     )
     metric.accepted || error("wet metric failed: $(metric.reason)")
     n = length(s.mesh.faces)
-    slivers = tied ? Tuple{Int, Int, Float64}[] : WG.slivers(s)
+    slivers = tied ? Tuple{Int, Int, Float64}[] : WG.slivers(s, confidence)
     inertia = isempty(slivers) ? metric.M : metric.M + WG.sliver_stiffness(slivers, 2n)
     old_carrier = isnothing(previous) ? nothing : previous.carrier
     if isempty(shared)
