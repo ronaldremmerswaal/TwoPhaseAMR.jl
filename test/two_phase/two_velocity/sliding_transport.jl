@@ -73,6 +73,42 @@ function limited_row(start, liquid, open; mirrored = false)
     return through, start .+ (start .> 0.5) .* net .+ circshift(through, 1) .- through
 end
 
+# Fractions after a step as long as its bounds allow, in which cell (4, 4) expands: through
+# each of its faces liquid slides out and as much gas in, and besides both phases slide out
+# with the volume that the sweeps bring back.
+function expanding_cell()
+    n, h = 8, 1 / 8
+    mesh = periodic_mesh(n)
+    field = InterfaceField(mesh, (x, y) -> y - 0.5; lipschitz = 1.5)
+    start = fill(0.7, n, n)
+    start[4, 2], start[4, 4], start[5, 5], start[4, 6] = 1.0, 0.51, 0.75, 0.5
+    interior(field.fraction, 1) .= start
+    interior(field.conditional_fraction, 1) .= start
+    velocity = (FaceVelocity(mesh), FaceVelocity(mesh))
+    sliding = TP.SlidingPhases(velocity, mesh)
+    work = WYAdvectionWorkspace(field, velocity)
+    TP.reconstruct!(field)
+    TP._freeze_phase_apertures!(field, work)
+    al, ag = TP._current_phase_face_apertures!(field)
+    for (f, face) in pairs(mesh.faces)
+        from_cell = face.center .- 3.5h
+        sum(abs, from_cell) ≈ h / 2 || continue
+        out = sign(sum(from_cell))
+        exchange = min(al[f], ag[f]) / 2
+        for (p, a, volume) in ((1, al[f], exchange), (2, ag[f], -exchange))
+            velocity[p].interior[f] = out * volume / a
+            sliding.sweep[p].interior[f] = -out / 8
+            sliding.slide[p][f] = out * (volume + a / 8) * h
+        end
+    end
+    dt = min(
+        stable_timestep(velocity, work; cfl = 0.5), stable_timestep(sliding.sweep, work; cfl = 0.5),
+        0.5 / TP._sliding_rate!(sliding, field)
+    )
+    TP._advect_transport_substep!(field, sliding, dt, work; sweep_order = (1, 2))
+    return interior(field.conditional_fraction, 1)
+end
+
 # Largest CFL number of a cell for the sweep velocities of the state prepared by `stable_timestep`.
 function interface_cfl(flow, dt)
     state = flow.workspace.two_phase.two_velocity[]
@@ -116,6 +152,10 @@ end
     liquid = [fill(0.4, 12); 0.5; 0.0; 0.0; 0.0]
     open = [fill(0.4, 11); 0.9; 0.5; 0.0; 0.0; 0.0]
     @test all(x -> -1.0e-12 <= x <= 1 + 1.0e-12, last(limited_row(start, liquid, open)))
+end
+
+@testset "sliding transport: a cell gives no liquid that the sweeps bring later" begin
+    @test all(c -> 0 <= c <= 1, expanding_cell())
 end
 
 @testset "sliding transport: the time step bound covers the velocities of the sweeps" begin

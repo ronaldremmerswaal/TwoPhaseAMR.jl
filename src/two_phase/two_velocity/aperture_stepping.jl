@@ -63,23 +63,27 @@ function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, 
     return max(rate, _sliding_rate!(sliding, field))
 end
 
-# Rate that keeps what slides into a cell within its open volume for CFL numbers up to one
-# half. The sweeps take back the dilation, at most half a cell by their own bound. So a cell
-# has something to give of either phase, and if no more than a cell slides in, as much of the
-# two together as slides out: `_limit_phase_fluxes!` can keep the fractions in bounds.
+# Rate that keeps what slides into a cell and out of it within its open volume for CFL numbers
+# up to one half. The sweeps take back the dilation, at most half a cell by their own bound.
+# So a cell has something to give of either phase, and the two together are not less than
+# what slides out: `_limit_phase_fluxes!` can keep the fractions in bounds.
 function _sliding_rate!(sliding, field)
-    (; slide, held) = sliding
+    (; slide, volume) = sliding
     mesh = field.mesh
     nx, ny = mesh.block_size
-    inflow = fill!(held, 0.0)
-    for (f, face) in pairs(mesh.faces), volume in (slide[1][f], slide[2][f])
-        iszero(volume) || (inflow[_cell_index(volume > 0 ? face.plus : face.minus, nx, ny)] += abs(volume))
+    foreach(v -> fill!(v, 0.0), volume)
+    inflow, outflow = volume
+    for (f, face) in pairs(mesh.faces), flux in (slide[1][f], slide[2][f])
+        from, to = flux > 0 ? (face.minus, face.plus) : (face.plus, face.minus)
+        inflow[_cell_index(to, nx, ny)] += abs(flux)
+        outflow[_cell_index(from, nx, ny)] += abs(flux)
     end
     rate = 0.0
     for b in eachindex(mesh.blocks), j in 1:ny, i in 1:nx
         ref = CellRef(b, i, j)
-        x = inflow[_cell_index(ref, nx, ny)]
-        iszero(x) || (rate = max(rate, x / _open_volume(field, ref)))
+        cell = _cell_index(ref, nx, ny)
+        flow = max(inflow[cell], outflow[cell])
+        iszero(flow) || (rate = max(rate, flow / _open_volume(field, ref)))
     end
     return rate / 2
 end
