@@ -641,10 +641,32 @@ function _compute_one_velocity_anchors!(
     return nothing
 end
 
-# One weighted least-squares slope routine for both velocity models.
+# Whether one of the two cells of a control volume is filled by the phase.
+@inline function _has_filled_cell(recon, cell_fractions::Vector{T}, control_volume) where {T}
+    full = one(T) - T(64) * eps(T)
+    minus = recon.cell_minus[control_volume]
+    plus = recon.cell_plus[control_volume]
+    return (minus != 0 && cell_fractions[minus] >= full) ||
+        (plus != 0 && cell_fractions[plus] >= full)
+end
+
+# Slopes of one phase, for one velocity as well as two: a least-squares fit of
+# q = c + g . (x - x_f) to the values of a control volume f and its up to eight
+# neighbours, at their centroids, with the weights alpha / max(|x - x_f|^2, h^2).
+#
+# The constant c is free. A fit through the value of f turns a wave along a front into
+# a slope across it: f lies on the crest, the row behind the front on average below it.
+# The pieces that leave forwards then exceed the value, and the wave grows slowly when
+# the front moves along the grid. Linear data are fitted exactly either way.
+#
+# The slope is zero in a film, i.e. if no cell of the stencil is filled by the phase:
+# the centroids of a film no thicker than a cell lie almost on a line or alternate
+# between its two sides, so that a fit extrapolates and noise grows by orders of
+# magnitude per cell. Behind a plane interface the cell diagonally inwards from any
+# control volume with the phase is filled, so linear data stay exact there.
 function _fit_phase_slopes!(
         recon::PhaseReconstructionWorkspace{T}, phase::PhaseReconstruction{T},
-        values, alpha_unknown, liquid::Bool, floor,
+        values, alpha_unknown, liquid::Bool, floor, cell_fractions,
     ) where {T}
     zero_point = (zero(T), zero(T))
     tau = T(2.0e-3)
@@ -658,32 +680,46 @@ function _fit_phase_slopes!(
             continue
         end
         anchor_f = phase.anchors[control_volume]
+        half = recon.support_hi[control_volume]
+        cell_area = 4half[1] * half[2]
+        # Moments about the anchor and the value of f, which itself has none.
+        sum_weight = alpha / cell_area
+        sum_x = sum_y = sum_q = zero(T)
         normal_xx = normal_xy = normal_yy = rhs_x = rhs_y = zero(T)
         offset = (control_volume - 1) * 8
         count = Int(recon.neighbor_count[control_volume])
+        film = !_has_filled_cell(recon, cell_fractions, control_volume)
         for key in 1:count
             neighbor = recon.neighbors[offset + key]
             anf = alpha_unknown[neighbor]
             alpha_neighbor = liquid ? anf : one(T) - anf
             alpha_neighbor > floor || continue
+            film = film && !_has_filled_cell(recon, cell_fractions, neighbor)
             neighbor_value = values[neighbor]
             isfinite(neighbor_value) || continue
             base = recon.neighbor_offsets[offset + key]
             anchor_neighbor = phase.anchors[neighbor]
             dx = base[1] + anchor_neighbor[1] - anchor_f[1]
             dy = base[2] + anchor_neighbor[2] - anchor_f[2]
-            dsq = dx * dx + dy * dy
-            dsq > zero(T) || continue
-            weight = alpha_neighbor / dsq
+            weight = alpha_neighbor / max(dx * dx + dy * dy, cell_area)
+            difference = neighbor_value - value
+            sum_weight += weight
+            sum_x += weight * dx
+            sum_y += weight * dy
+            sum_q += weight * difference
             normal_xx += weight * dx * dx
             normal_xy += weight * dx * dy
             normal_yy += weight * dy * dy
-            difference = neighbor_value - value
             rhs_x += weight * difference * dx
             rhs_y += weight * difference * dy
         end
+        normal_xx -= sum_x * sum_x / sum_weight
+        normal_xy -= sum_x * sum_y / sum_weight
+        normal_yy -= sum_y * sum_y / sum_weight
+        rhs_x -= sum_x * sum_q / sum_weight
+        rhs_y -= sum_y * sum_q / sum_weight
         trace = normal_xx + normal_yy
-        if !(trace > zero(T))
+        if film || !(trace > zero(T))
             phase.slopes[control_volume] = zero_point
             continue
         end
@@ -830,6 +866,7 @@ function _prepare_phase_reconstruction!(
     end
     _fit_phase_slopes!(
         recon, phase, values, alpha_unknown, liquid, interface.fraction_floor,
+        sweep_phase.cell_fractions,
     )
     for index in 1:recon.n_unknowns
         excess[index] > zero(T) && (phase.slopes[index] = (zero(T), zero(T)))
@@ -855,9 +892,11 @@ function _prepare_one_velocity_reconstruction!(
     _compute_one_velocity_anchors!(recon, (T(density[1]), T(density[2])))
     _fit_phase_slopes!(
         recon, liquid, values, alpha_unknown, true, interface.fraction_floor,
+        liquid_sweep.cell_fractions,
     )
     _fit_phase_slopes!(
         recon, gas, values, alpha_unknown, false, interface.fraction_floor,
+        gas_sweep.cell_fractions,
     )
     for index in 1:recon.n_unknowns
         if excess_liquid[index] > zero(T) || excess_gas[index] > zero(T)
