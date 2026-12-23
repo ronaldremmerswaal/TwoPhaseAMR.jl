@@ -36,7 +36,7 @@ end
 
 # Split the flow of each phase into what slides along the interface, the layers and the
 # circulation of the slip that they leave, and what the sweeps carry. Returns the largest
-# rate of the circulation.
+# rate of the circulation and of the sliding volumes.
 function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, u)
     (; phases, sweep, slide, interface, rest) = sliding
     (; apertures, topology) = op.s
@@ -60,14 +60,35 @@ function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, 
     for p in 1:2
         slide[p] .+= circulation.z[p]
     end
-    return rate
+    return max(rate, _sliding_rate!(sliding, field))
+end
+
+# Rate that keeps what slides into a cell within its open volume for CFL numbers up to one
+# half. The sweeps take back the dilation, at most half a cell by their own bound. So a cell
+# has something to give of either phase, and if no more than a cell slides in, as much of the
+# two together as slides out: `_limit_phase_fluxes!` can keep the fractions in bounds.
+function _sliding_rate!(sliding, field)
+    (; slide, held) = sliding
+    mesh = field.mesh
+    nx, ny = mesh.block_size
+    inflow = fill!(held, 0.0)
+    for (f, face) in pairs(mesh.faces), volume in (slide[1][f], slide[2][f])
+        iszero(volume) || (inflow[_cell_index(volume > 0 ? face.plus : face.minus, nx, ny)] += abs(volume))
+    end
+    rate = 0.0
+    for b in eachindex(mesh.blocks), j in 1:ny, i in 1:nx
+        ref = CellRef(b, i, j)
+        x = inflow[_cell_index(ref, nx, ny)]
+        iszero(x) || (rate = max(rate, x / _open_volume(field, ref)))
+    end
+    return rate / 2
 end
 
 # The two cells of a face need not agree on its wet part, of which the aperture is the mean.
 # A phase slides with the part that its upstream cell sees; where that would change the total
-# volume, the two phases share the difference. The correction vanishes for a smooth interface
-# as the third derivative of its height does. Without it, corrugations of an inclined interface
-# that the height functions do not see grow.
+# volume, the two phases share the difference. The correction is zero for a straight interface
+# and vanishes with the mesh size for a smooth one. Without it, corrugations of an inclined
+# interface that the height functions do not see grow.
 function _slide_from_upstream!(slide, s, field)
     n = length(s.mesh.faces)
     for (f, face) in pairs(s.mesh.faces)
