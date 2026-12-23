@@ -876,10 +876,10 @@ transport limits the outflow there (\cref{dev:momentum:ctu-hanging}).
 
 \subsection{Second-order interface transport (CTU2)}\label{sec:momentum:ctu2}
 
-The default `CTU()` flux~\cref{eq:momentum:ctu} is first order near the
+The default \code{CTU()} flux~\cref{eq:momentum:ctu} is first order near the
 interface because every partial phase volume carries the constant value of
 its donating control volume. Following R. A. Remmerswaal and
-A. E. P. Veldman, in preparation, the optional `CTU2()` scheme replaces that
+A. E. P. Veldman, in preparation, the optional \code{CTU2()} scheme replaces that
 value by a linear reconstruction of the intrinsic phase velocity,
 \begin{equation}\label{eq:momentum:ctu2-linear}
   \phi_h(x)=\phi_f+g_f^\phase\cdot(x-\bar x_f^\phase),\qquad
@@ -921,8 +921,8 @@ The linear flux acts on a dual face whenever one of its four old/new
 fractions is below $1-64\varepsilon$, or when the drain limiter acts, or when
 a three-point bulk scheme reads an upstream volume that is not full before or
 after the sweep. The bulk, dilation and drain terms are unchanged; a constant
-velocity is preserved and a linear velocity is reproduced. The test
-`test/two_phase/ctu2.jl` checks linear fields, boundedness and tiny fractions,
+velocity is preserved and a linear velocity is reproduced. The tests
+check linear fields, boundedness and tiny fractions,
 constants and momentum conservation on periodic, AMR, walled and solid meshes,
 vortex convergence and short adaptive simulations
 (\testsym{test/two_phase/ctu2.jl}{CTU2 linear fields, swept fractions and bulk upstream faces}).
