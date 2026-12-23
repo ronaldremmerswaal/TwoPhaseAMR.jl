@@ -113,14 +113,15 @@ phase-weighted products are formed only inside the update. Dual phase fluxes
 are the algebraic interpolant of the centred WY volume fluxes.
 """
 mutable struct PhaseFaceAdvectionScratch{T}
-    source_liquid::Vector{T}
-    source_gas::Vector{T}
-    liquid_fraction::Vector{T}
-    predicted_liquid::Vector{T}
-    values::Vector{T}
-    increment::Vector{T}
-    rates::Vector{T}
-    limiter::PhaseDrainLimiter{T}
+    const source_liquid::Vector{T}
+    const source_gas::Vector{T}
+    const liquid_fraction::Vector{T}
+    const predicted_liquid::Vector{T}
+    const values::Vector{T}
+    const increment::Vector{T}
+    const rates::Vector{T}
+    const limiter::PhaseDrainLimiter{T}
+    # Allocated by the first step with `CTU2()`.
     reconstruction::Union{Nothing, PhaseReconstructionWorkspace{T}}
 end
 
@@ -167,20 +168,21 @@ All arrays contain velocity, phase fraction, or a velocity increment. Momentum
 is formed only in local expressions and is never a persistent field.
 """
 mutable struct MomentumComponentWorkspace{Axis, T, M <: BlockTreeMesh, W}
-    value::FaceField{Axis, T, M}
-    source::FaceField{Axis, T, M}
-    fraction::FaceField{Axis, T, M}
-    predicted_fraction::FaceField{Axis, T, M}
-    increment::FaceField{Axis, T, M}
-    advection::W
-    old_fraction::Vector{T}
-    new_fraction::Vector{T}
-    values::Vector{T}
-    sources::Vector{T}
-    delta::Vector{T}
-    rates::Vector{T}
-    liquid_limiter::PhaseDrainLimiter{T}
-    gas_limiter::PhaseDrainLimiter{T}
+    const value::FaceField{Axis, T, M}
+    const source::FaceField{Axis, T, M}
+    const fraction::FaceField{Axis, T, M}
+    const predicted_fraction::FaceField{Axis, T, M}
+    const increment::FaceField{Axis, T, M}
+    const advection::W
+    const old_fraction::Vector{T}
+    const new_fraction::Vector{T}
+    const values::Vector{T}
+    const sources::Vector{T}
+    const delta::Vector{T}
+    const rates::Vector{T}
+    const liquid_limiter::PhaseDrainLimiter{T}
+    const gas_limiter::PhaseDrainLimiter{T}
+    # Allocated by the first step with `CTU2()`.
     reconstruction::Union{Nothing, PhaseReconstructionWorkspace{T}}
 end
 

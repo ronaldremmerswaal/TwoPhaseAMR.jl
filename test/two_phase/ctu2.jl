@@ -45,13 +45,15 @@ function _ctu2_points(field, axis, h)
     for face in field.mesh.faces
         face.axis == axis || continue
         a, b = _ctu2_parts(field, face.minus), _ctu2_parts(field, face.plus)
-        push!(out, ntuple(2) do phase
-            weight = a[phase][1] + b[phase][1]
-            weight > 0 || return (0.0, face.center...)
-            cx = (a[phase][1] * a[phase][2][1] + b[phase][1] * b[phase][2][1]) / weight
-            cy = (a[phase][1] * a[phase][2][2] + b[phase][1] * b[phase][2][2]) / weight
-            return (weight / 2, face.center[1] + h * cx, face.center[2] + h * cy)
-        end)
+        push!(
+            out, ntuple(2) do phase
+                weight = a[phase][1] + b[phase][1]
+                weight > 0 || return (0.0, face.center...)
+                cx = (a[phase][1] * a[phase][2][1] + b[phase][1] * b[phase][2][1]) / weight
+                cy = (a[phase][1] * a[phase][2][2] + b[phase][1] * b[phase][2][2]) / weight
+                return (weight / 2, face.center[1] + h * cx, face.center[2] + h * cy)
+            end
+        )
     end
     return out
 end
@@ -59,8 +61,10 @@ end
 function _ctu2_surface_field(mesh, slope, offset, n)
     h = 1 / n
     level = (x, y) -> slope[2] * (y - 0.5) - slope[1] * (x - 0.5) - offset * h
-    return InterfaceField(mesh, level; lipschitz = 1.5hypot(slope...),
-        atol = 1.0e-9, maxdepth = 30), h
+    return InterfaceField(
+            mesh, level; lipschitz = 1.5hypot(slope...),
+            atol = 1.0e-9, maxdepth = 30
+        ), h
 end
 
 function _ctu2_set_two_component!(q, f, L_l, L_g)
@@ -77,8 +81,8 @@ function _ctu2_set_two_component!(q, f, L_l, L_g)
     values_g = zeros(length(q.gas.interior))
     for i in 1:count
         p = points[i]
-        values_l[i] = p[1][1] > 1e-7 ? L_l(p[1][2], p[1][3]) : 0.0
-        values_g[i] = p[2][1] > 1e-7 ? L_g(p[2][2], p[2][3]) : 0.0
+        values_l[i] = p[1][1] > 1.0e-7 ? L_l(p[1][2], p[1][3]) : 0.0
+        values_g[i] = p[2][1] > 1.0e-7 ? L_g(p[2][2], p[2][3]) : 0.0
     end
     CTU2TP._unpack_phase_faces!(q.liquid, values_l)
     CTU2TP._unpack_phase_faces!(q.gas, values_g)
@@ -108,9 +112,11 @@ end
                 _ctu2_set_two_component!(q, interface, Ll, Lg)
             end
             dt = stable_timestep(velocity, work; cfl = 0.4)
-            advect!(interface, velocity, dt, work; staggered_scalars = fields,
+            advect!(
+                interface, velocity, dt, work; staggered_scalars = fields,
                 sweep_order = order, phase_interface_scheme = scheme,
-                scheme = LaxWendroff())
+                scheme = LaxWendroff()
+            )
             for (axis, q) in pairs(fields)
                 points = _ctu2_points(interface, axis, h)
                 for phase in 1:2
@@ -118,18 +124,24 @@ end
                     values = phase == 1 ? q.liquid.interior : q.gas.interior
                     for (i, p) in pairs(points)
                         frac, x, y = p[phase]
-                        frac > 1e-7 || continue
+                        frac > 1.0e-7 || continue
                         all(z -> 0.3 < z < 0.7, (x, y)) || continue
-                        worst = max(worst, abs(values[i] -
-                            L(x - dt * u[1], y - dt * u[2])))
+                        worst = max(
+                            worst, abs(
+                                values[i] -
+                                    L(x - dt * u[1], y - dt * u[2])
+                            )
+                        )
                     end
                 end
             end
             # one velocity at density ratios 1 and 1000 (component x and y)
             for ratio in (1.0, 1000.0)
-                g = InterfaceField(interface.mesh,
+                g = InterfaceField(
+                    interface.mesh,
                     (x, y) -> slope[2] * (y - 0.5) - slope[1] * (x - 0.5) - 0.3h;
-                    lipschitz = 1.5hypot(slope...), atol = 1.0e-9, maxdepth = 30)
+                    lipschitz = 1.5hypot(slope...), atol = 1.0e-9, maxdepth = 30
+                )
                 w = WYAdvectionWorkspace(g)
                 source, target = FaceVelocity(interface.mesh), FaceVelocity(interface.mesh)
                 points = (_ctu2_points(g, 1, h), _ctu2_points(g, 2, h))
@@ -142,11 +154,13 @@ end
                     source.interior[k] = Ll(mass...)
                 end
                 dt1 = stable_timestep(velocity, w; cfl = 0.4)
-                advect!(g, velocity, dt1, w; momentum = target,
+                advect!(
+                    g, velocity, dt1, w; momentum = target,
                     momentum_source = source, density = (ratio, 1.0),
                     momentum_workspace = MomentumAdvectionWorkspace(g),
                     sweep_order = order, phase_interface_scheme = scheme,
-                    scheme = LaxWendroff())
+                    scheme = LaxWendroff()
+                )
                 points2 = (_ctu2_points(g, 1, h), _ctu2_points(g, 2, h))
                 counter .= 0
                 for (k, face) in pairs(g.mesh.faces)
@@ -155,8 +169,12 @@ end
                     mass = (ratio * p[1][1] .* p[1][2:3] .+ p[2][1] .* p[2][2:3]) ./
                         (ratio * p[1][1] + p[2][1])
                     all(z -> 0.3 < z < 0.7, face.center) || continue
-                    worst = max(worst, abs(target.interior[k] -
-                        Ll(mass[1] - dt1 * u[1], mass[2] - dt1 * u[2])))
+                    worst = max(
+                        worst, abs(
+                            target.interior[k] -
+                                Ll(mass[1] - dt1 * u[1], mass[2] - dt1 * u[2])
+                        )
+                    )
                 end
             end
         end
@@ -174,13 +192,19 @@ end
         interface, h = _ctu2_surface_field(mesh, (1, 1), 0.3, n)
         u = (0.8, 0.45)
         velocity = FaceVelocity(mesh)
-        for (k, face) in pairs(mesh.faces); velocity.interior[k] = u[face.axis]; end
+        for (k, face) in pairs(mesh.faces)
+            velocity.interior[k] = u[face.axis]
+        end
         work = WYAdvectionWorkspace(interface)
         fields = (PhaseFaceScalar{1}(interface), PhaseFaceScalar{2}(interface))
-        for (axis, q) in pairs(fields); _ctu2_set_two_component!(q, interface, Ll, Lg); end
+        for (axis, q) in pairs(fields)
+            _ctu2_set_two_component!(q, interface, Ll, Lg)
+        end
         dt = stable_timestep(velocity, work; cfl = 0.4)
-        advect!(interface, velocity, dt, work; staggered_scalars = fields,
-            sweep_order = order, phase_interface_scheme = CTU2(), scheme = bulk)
+        advect!(
+            interface, velocity, dt, work; staggered_scalars = fields,
+            sweep_order = order, phase_interface_scheme = CTU2(), scheme = bulk
+        )
         worst = 0.0
         for (axis, q) in pairs(fields)
             points = _ctu2_points(interface, axis, h)
@@ -189,9 +213,13 @@ end
                 values = phase == 1 ? q.liquid.interior : q.gas.interior
                 for (i, p) in pairs(points)
                     frac, x, y = p[phase]
-                    frac > 1e-7 && all(z -> 0.3 < z < 0.7, (x, y)) || continue
-                    worst = max(worst, abs(values[i] -
-                        L(x - dt * u[1], y - dt * u[2])))
+                    frac > 1.0e-7 && all(z -> 0.3 < z < 0.7, (x, y)) || continue
+                    worst = max(
+                        worst, abs(
+                            values[i] -
+                                L(x - dt * u[1], y - dt * u[2])
+                        )
+                    )
                 end
             end
         end
@@ -224,9 +252,11 @@ end
         end
         w = WYAdvectionWorkspace(f)
         dt = stable_timestep(u, w; cfl = 0.3)
-        advect!(f, u, dt, w; staggered_scalars = fields,
+        advect!(
+            f, u, dt, w; staggered_scalars = fields,
             sweep_order = sample % 2 == 0 ? (1, 2) : (2, 1),
-            phase_interface_scheme = CTU2())
+            phase_interface_scheme = CTU2()
+        )
         for (axis, q) in pairs(fields)
             frac = CTU2TP._phase_face_average!(FaceField{axis}(mesh), f.conditional_fraction)
             for (values, liquid) in ((q.liquid.interior, true), (q.gas.interior, false))
@@ -243,13 +273,15 @@ end
     # A control volume whose phase content is tiny must not amplify its value.
     Ll(x, y) = 1.0 + 0.3x
     Lg(x, y) = 2.0 + 0.1y
-    for target in (1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7)
+    for target in (1.0e-2, 1.0e-3, 1.0e-4, 1.0e-5, 1.0e-6, 1.0e-7)
         n = 8
         h = 1 / n
         delta = 4h * target
         mesh = BlockTreeMesh(block_size = (n, n), periodic = (true, true))
-        f = InterfaceField(mesh, (x, y) -> x - (0.5 + delta);
-            lipschitz = 1, fraction_floor = eps())
+        f = InterfaceField(
+            mesh, (x, y) -> x - (0.5 + delta);
+            lipschitz = 1, fraction_floor = eps()
+        )
         reconstruct!(f)
         q = PhaseFaceScalar{1}(f)
         points = _ctu2_points(f, 1, h)
@@ -272,22 +304,24 @@ end
         @test all(isfinite, q.gas.interior)
         positive = filter(>(0), q.fraction.interior)
         @test !isempty(positive)
-        @test minimum(positive) <= 10 * target + 1e-12
+        @test minimum(positive) <= 10 * target + 1.0e-12
         points2 = _ctu2_points(f, 1, h)
         for (i, p) in pairs(points2)
-            for (phase, L, frac, values) in ((1, Ll, p[1][1], q.liquid),
-                    (2, Lg, p[2][1], q.gas))
-                frac > 1e-10 || continue
+            for (phase, L, frac, values) in (
+                    (1, Ll, p[1][1], q.liquid),
+                    (2, Lg, p[2][1], q.gas),
+                )
+                frac > 1.0e-10 || continue
                 x, y = p[phase][2], p[phase][3]
                 0.2 < x < 0.8 && 0.3 < y < 0.7 || continue
-                @test isapprox(values.interior[i], L(x - 0.3dt, y); atol = 1e-9)
+                @test isapprox(values.interior[i], L(x - 0.3dt, y); atol = 1.0e-9)
             end
         end
     end
 
     # One-velocity momentum at density ratio 1000 stays bounded with random data.
     mesh = BlockTreeMesh(block_size = (8, 8), periodic = (true, true))
-    f = InterfaceField(mesh; init = 0.5, fraction_floor = 1e-3)
+    f = InterfaceField(mesh; init = 0.5, fraction_floor = 1.0e-3)
     halo = mesh.halo
     raw = f.fraction.blocks[1]
     for j in 1:8, i in 1:8
@@ -305,10 +339,12 @@ end
     destination = FaceVelocity(mesh)
     w = WYAdvectionWorkspace(f)
     dt = stable_timestep(carrier, w; cfl = 0.3)
-    advect!(f, carrier, dt, w;
+    advect!(
+        f, carrier, dt, w;
         momentum = destination, momentum_source = source,
         density = (1000.0, 1.0), momentum_workspace = MomentumAdvectionWorkspace(f),
-        phase_interface_scheme = CTU2())
+        phase_interface_scheme = CTU2()
+    )
     @test all(isfinite, destination.interior)
     @test maximum(abs, destination.interior) <= 6.0
 end
@@ -370,10 +406,12 @@ end
             (mesh, interface, _ctu2_vortex(mesh, vort))
         end,
         begin
-            mesh = BlockTreeMesh(block_size = (4, 4), max_level = 2,
+            mesh = BlockTreeMesh(
+                block_size = (4, 4), max_level = 2,
                 periodic = (true, true),
                 refine = (key, origin, extent) -> key.level == 0 ||
-                    (key.level == 1 && key.i == 0 && key.j == 0))
+                    (key.level == 1 && key.i == 0 && key.j == 0)
+            )
             interface = InterfaceField(mesh, (x, y) -> x - 0.42; lipschitz = 1)
             vort = (x, y) -> sinpi(x)^2 * sinpi(y)^2 / pi
             (mesh, interface, _ctu2_vortex(mesh, vort))
@@ -388,9 +426,11 @@ end
             mesh = BlockTreeMesh(block_size = (6, 6), periodic = (true, true))
             wall = (x, y) -> hypot(x - 0.5, y - 0.5) - 0.18
             geometry = GeometryField(mesh, wall; lipschitz = 1)
-            interface = InterfaceField(mesh,
+            interface = InterfaceField(
+                mesh,
                 (x, y) -> hypot(x - 0.28, y - 0.5) - 0.1;
-                geometry, lipschitz = 1, atol = 1.0e-7, maxdepth = 24)
+                geometry, lipschitz = 1, atol = 1.0e-7, maxdepth = 24
+            )
             vort = (x, y) -> max(wall(x, y), 0.0) *
                 sinpi(x)^2 * sinpi(y)^2 / pi
             (mesh, interface, _ctu2_vortex(mesh, vort))
@@ -408,17 +448,19 @@ end
             _ctu2_amount(field, momentum.y, constant, density),
         )
         destination = FaceVelocity(mesh)
-        advect!(field, carrier, dt, work; momentum = destination,
+        advect!(
+            field, carrier, dt, work; momentum = destination,
             momentum_source = constant, density = density,
-            momentum_workspace = momentum, phase_interface_scheme = CTU2())
+            momentum_workspace = momentum, phase_interface_scheme = CTU2()
+        )
         after = (
             _ctu2_amount(field, momentum.x, destination, density),
             _ctu2_amount(field, momentum.y, destination, density),
         )
         @test all(isfinite, destination.interior)
-        @test maximum(abs, destination.interior .- constant.interior) <= 1e-12
-        @test maximum(abs, destination.boundary .- constant.boundary) <= 1e-12
-        @test all(abs(a - b) <= 1e-10 * max(abs(a), 1) for (a, b) in zip(before, after))
+        @test maximum(abs, destination.interior .- constant.interior) <= 1.0e-12
+        @test maximum(abs, destination.boundary .- constant.boundary) <= 1.0e-12
+        @test all(abs(a - b) <= 1.0e-10 * max(abs(a), 1) for (a, b) in zip(before, after))
 
         field2 = copy(base_interface)
         carrier2 = (carrier, carrier)
@@ -434,15 +476,17 @@ end
             _ctu2_phase_amount(field2, comp, source, phase == 1)
         end
         destination2 = (FaceVelocity(mesh), FaceVelocity(mesh))
-        advect!(field2, carrier2, dt2, work2; momentum = destination2,
+        advect!(
+            field2, carrier2, dt2, work2; momentum = destination2,
             momentum_source = (const_l, const_g), density = density,
-            momentum_workspace = momentum2, phase_interface_scheme = CTU2())
+            momentum_workspace = momentum2, phase_interface_scheme = CTU2()
+        )
         after2 = ntuple(4) do k
             phase, axis = (k - 1) ÷ 2 + 1, (k - 1) % 2 + 1
             comp = axis == 1 ? momentum2.x : momentum2.y
             _ctu2_phase_amount(field2, comp, destination2[phase], phase == 1)
         end
-        @test all(abs(a - b) <= 1e-10 * max(abs(a), 1) for (a, b) in zip(before2, after2))
+        @test all(abs(a - b) <= 1.0e-10 * max(abs(a), 1) for (a, b) in zip(before2, after2))
         fracs = (_ctu2_fraction(field2, 1).interior, _ctu2_fraction(field2, 2).interior)
         local_index = [0, 0]
         for (gi, face) in pairs(mesh.faces)
@@ -452,8 +496,10 @@ end
                 active = phase == 1 ? frac > field2.fraction_floor :
                     frac < 1 - field2.fraction_floor
                 active && @test isfinite(destination2[phase].interior[gi])
-                active && @test abs(destination2[phase].interior[gi] -
-                    constant_phase.interior[gi]) <= 1e-11
+                active && @test abs(
+                    destination2[phase].interior[gi] -
+                        constant_phase.interior[gi]
+                ) <= 1.0e-11
             end
         end
     end
@@ -472,8 +518,10 @@ function _ctu2_conv_one(N, ::Type{S}) where {S}
     frac2 = _ctu2_fraction(f, 2).interior
     u = _ctu2_vortex_model(mesh, 0.0, 1.0)
     ub = _ctu2_vortex_model(mesh, 0.0, -1.0)
-    src = FaceVelocity(mesh, (x, y, t, a) -> a == 1 ?
-        1.0 + 0.2sinpi(2x) * cospi(2y) : 0.3sinpi(2x) * cospi(2y))
+    src = FaceVelocity(
+        mesh, (x, y, t, a) -> a == 1 ?
+            1.0 + 0.2sinpi(2x) * cospi(2y) : 0.3sinpi(2x) * cospi(2y)
+    )
     init = copy(src)
     dest = FaceVelocity(mesh)
     w = WYAdvectionWorkspace(f)
@@ -482,16 +530,20 @@ function _ctu2_conv_one(N, ::Type{S}) where {S}
     nsteps = max(1, ceil(Int, 0.05 / dt))
     dt = 0.05 / nsteps
     for _ in 1:nsteps
-        advect!(f, u, dt, w; momentum = dest, density = (1.0, 1.0),
+        advect!(
+            f, u, dt, w; momentum = dest, density = (1.0, 1.0),
             momentum_source = src, momentum_workspace = mw,
-            sweep_order = (1, 2), phase_interface_scheme = S())
+            sweep_order = (1, 2), phase_interface_scheme = S()
+        )
         copyto!(src.interior, dest.interior)
         copyto!(src.boundary, dest.boundary)
     end
     for _ in 1:nsteps
-        advect!(f, ub, dt, w; momentum = dest, density = (1.0, 1.0),
+        advect!(
+            f, ub, dt, w; momentum = dest, density = (1.0, 1.0),
             momentum_source = src, momentum_workspace = mw,
-            sweep_order = (2, 1), phase_interface_scheme = S())
+            sweep_order = (2, 1), phase_interface_scheme = S()
+        )
         copyto!(src.interior, dest.interior)
         copyto!(src.boundary, dest.boundary)
     end
@@ -503,7 +555,7 @@ function _ctu2_conv_one(N, ::Type{S}) where {S}
     weight = 0.0
     for (vals, ivs, a) in ((v1, i1, frac1), (v2, i2, frac2))
         for j in eachindex(a)
-            1e-3 < a[j] < 1 - 1e-3 || continue
+            1.0e-3 < a[j] < 1 - 1.0e-3 || continue
             total += a[j] * abs(vals[j] - ivs[j])
             weight += a[j]
         end
@@ -520,10 +572,14 @@ function _ctu2_conv_two(N, ::Type{S}) where {S}
     ub = _ctu2_vortex_model(mesh, 0.0, -1.0)
     carrier = (u, u)
     carrier_b = (ub, ub)
-    src_l = FaceVelocity(mesh, (x, y, t, a) -> a == 1 ?
-        1.0 + 0.2sinpi(2x) * cospi(2y) : 0.3sinpi(2x) * cospi(2y))
-    src_g = FaceVelocity(mesh, (x, y, t, a) -> a == 1 ?
-        -0.5 + 0.1cospi(2x) * sinpi(2y) : -0.2cospi(2x) * sinpi(2y))
+    src_l = FaceVelocity(
+        mesh, (x, y, t, a) -> a == 1 ?
+            1.0 + 0.2sinpi(2x) * cospi(2y) : 0.3sinpi(2x) * cospi(2y)
+    )
+    src_g = FaceVelocity(
+        mesh, (x, y, t, a) -> a == 1 ?
+            -0.5 + 0.1cospi(2x) * sinpi(2y) : -0.2cospi(2x) * sinpi(2y)
+    )
     src = (src_l, src_g)
     init = (copy(src_l), copy(src_g))
     dest = (FaceVelocity(mesh), FaceVelocity(mesh))
@@ -533,18 +589,22 @@ function _ctu2_conv_two(N, ::Type{S}) where {S}
     nsteps = max(1, ceil(Int, 0.02 / dt))
     dt = 0.02 / nsteps
     for _ in 1:nsteps
-        advect!(f, carrier, dt, w; momentum = dest, density = (1.0, 1.0),
+        advect!(
+            f, carrier, dt, w; momentum = dest, density = (1.0, 1.0),
             momentum_source = src, momentum_workspace = mw,
-            sweep_order = (1, 2), phase_interface_scheme = S())
+            sweep_order = (1, 2), phase_interface_scheme = S()
+        )
         for ph in 1:2
             copyto!(src[ph].interior, dest[ph].interior)
             copyto!(src[ph].boundary, dest[ph].boundary)
         end
     end
     for _ in 1:nsteps
-        advect!(f, carrier_b, dt, w; momentum = dest, density = (1.0, 1.0),
+        advect!(
+            f, carrier_b, dt, w; momentum = dest, density = (1.0, 1.0),
             momentum_source = src, momentum_workspace = mw,
-            sweep_order = (2, 1), phase_interface_scheme = S())
+            sweep_order = (2, 1), phase_interface_scheme = S()
+        )
         for ph in 1:2
             copyto!(src[ph].interior, dest[ph].interior)
             copyto!(src[ph].boundary, dest[ph].boundary)
@@ -557,7 +617,7 @@ function _ctu2_conv_two(N, ::Type{S}) where {S}
         ivs = axis == 1 ? FaceField{1}(init[ph]).interior : FaceField{2}(init[ph]).interior
         frac = ph == 1 ? a0[axis] : 1 .- a0[axis]
         for j in eachindex(frac)
-            frac[j] > 1e-3 && isfinite(vals[j]) && isfinite(ivs[j]) || continue
+            frac[j] > 1.0e-3 && isfinite(vals[j]) && isfinite(ivs[j]) || continue
             total += frac[j] * abs(vals[j] - ivs[j])
             weight += frac[j]
         end
@@ -576,35 +636,51 @@ end
 
 @testset "CTU2 short adaptive simulations for both models" begin
     for model in (:one, :two)
-        mesh = BlockTreeMesh(block_size = (4, 4), max_level = 2,
+        mesh = BlockTreeMesh(
+            block_size = (4, 4), max_level = 2,
             periodic = (false, false),
             refine = (key, origin, extent) -> key.level == 0,
-            adaptation = MeshAdaptationOptions(update_interval = 1))
-        interface = InterfaceField(mesh,
-            (x, y) -> hypot(x - 0.5, y - 0.55) - 0.18; lipschitz = 1)
+            adaptation = MeshAdaptationOptions(update_interval = 1)
+        )
+        interface = InterfaceField(
+            mesh,
+            (x, y) -> hypot(x - 0.5, y - 0.55) - 0.18; lipschitz = 1
+        )
         indicator = InterfaceRefinementIndicator(interface; level = 2, buffer_cells = 0)
-        numerics = NavierStokesOptions(advection = AdvectionOptions(;
-            phase_interface_scheme = CTU2()))
-        physics = TwoPhase(interface; density = (1000.0, 1.0),
-            dynamic_viscosity = (0.0, 0.0))
+        numerics = NavierStokesOptions(
+            advection = AdvectionOptions(;
+                phase_interface_scheme = CTU2()
+            )
+        )
+        physics = TwoPhase(
+            interface; density = (1000.0, 1.0),
+            dynamic_viscosity = (0.0, 0.0)
+        )
         flow = if model === :one
-            FlowSimulation(mesh, physics;
+            FlowSimulation(
+                mesh, physics;
                 velocity = (x, y, t, a) -> a == 1 ? 0.02sinpi(x) : 0.0,
                 boundary = FreeSlip(), numerics, dt = 1.0e-4,
-                adaptivity = Adaptivity(criteria = (indicator,)))
+                adaptivity = Adaptivity(criteria = (indicator,))
+            )
         else
-            FlowSimulation(mesh, physics;
+            FlowSimulation(
+                mesh, physics;
                 velocity_model = TwoVelocityModel(
-                    pressure_projection = CMDGFMProjection()),
+                    pressure_projection = CMDGFMProjection()
+                ),
                 velocity = (
                     (x, y, t, a) -> a == 1 ? 0.02sinpi(x) : 0.0,
                     (x, y, t, a) -> a == 1 ? -0.01sinpi(x) : 0.0,
                 ),
                 boundary = FreeSlip(), numerics, dt = 1.0e-4,
-                adaptivity = Adaptivity(criteria = (indicator,)))
+                adaptivity = Adaptivity(criteria = (indicator,))
+            )
         end
-        result = simulate!(flow, 2.0e-4; dt = 1.0e-4, tolerance = 1.0e-8,
-            max_cycles = 400)
+        result = simulate!(
+            flow, 2.0e-4; dt = 1.0e-4, tolerance = 1.0e-8,
+            max_cycles = 400
+        )
         @test result.steps == 2
         @test result.mesh_updates >= 1
         velocity = flow.velocity

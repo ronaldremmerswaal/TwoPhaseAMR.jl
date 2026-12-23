@@ -1,3 +1,15 @@
+# Centroids of the phase parts of the cells and of the swept volumes, for `CTU2()`.
+mutable struct CTU2PhaseWorkspace{T}
+    cell_centroids::Vector{NTuple{2, T}}
+    cell_fractions::Vector{T}
+    piece_centroids::Vector{NTuple{2, T}}
+end
+
+mutable struct CTU2SweepWorkspace{T}
+    liquid::CTU2PhaseWorkspace{T}
+    gas::CTU2PhaseWorkspace{T}
+end
+
 """
     WYAdvectionWorkspace(interface; ctu_threshold=0.5)
 
@@ -13,17 +25,6 @@ subface ordering there.
 Cell-scalar source and increment buffers grow on demand and are reused across
 steps and resized when the workspace is retargeted after mesh adaptation.
 """
-mutable struct CTU2PhaseWorkspace{T}
-    cell_centroids::Vector{NTuple{2, T}}
-    cell_fractions::Vector{T}
-    piece_centroids::Vector{NTuple{2, T}}
-end
-
-mutable struct CTU2SweepWorkspace{T}
-    liquid::CTU2PhaseWorkspace{T}
-    gas::CTU2PhaseWorkspace{T}
-end
-
 mutable struct WYAdvectionWorkspace{T, M <: BlockTreeMesh, F}
     # Reference identity avoids boxing this large, concretely typed workspace
     # when an AMR-retargetable parent stores it behind a partial type.

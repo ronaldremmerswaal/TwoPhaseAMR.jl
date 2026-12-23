@@ -113,4 +113,3 @@ struct CTU2 end
 @inline _validate_phase_interface_scheme(scheme) =
     scheme isa Union{CTU, CTU2} ? scheme :
     throw(ArgumentError("phase_interface_scheme must be CTU() or CTU2()"))
-

@@ -86,14 +86,21 @@ function _reconfigure_momentum_component!(
     end
     _resize_drain_limiter!(component.liquid_limiter, face_count, advection)
     _resize_drain_limiter!(component.gas_limiter, face_count, advection)
-    component.advection = advection
-    if component.reconstruction !== nothing
+    reconstruction = component.reconstruction
+    if !isnothing(reconstruction)
         _reconfigure_phase_reconstruction!(
-            component.reconstruction, Val(Axis), mesh, advection.schedule,
+            reconstruction, Val(Axis), mesh, advection.schedule,
             interface.geometry, length(component.value.interior), face_count,
         )
     end
-    return component
+    # A new component: the type of its schedule changes when a uniform mesh is refined.
+    return MomentumComponentWorkspace(
+        component.value, component.source, component.fraction,
+        component.predicted_fraction, component.increment, advection,
+        component.old_fraction, component.new_fraction,
+        component.values, component.sources, component.delta, component.rates,
+        component.liquid_limiter, component.gas_limiter, reconstruction,
+    )
 end
 
 """Rebuild only momentum connectivity and retain all field/vector capacity."""
@@ -242,10 +249,14 @@ function _advect_momentum_component!(
     @_parallel for output in 1:length(values)
         value = zero(T)
         for (rho, flux, liquid, limiter, states) in (
-                (density[1], work.liquid_flux, true,
-                    component.liquid_limiter, states_liquid),
-                (density[2], work.gas_flux, false,
-                    component.gas_limiter, states_gas),
+                (
+                    density[1], work.liquid_flux, true,
+                    component.liquid_limiter, states_liquid,
+                ),
+                (
+                    density[2], work.gas_flux, false,
+                    component.gas_limiter, states_gas,
+                ),
             )
             for pointer in dual_offsets[output]:(
                     dual_offsets[output + 1] - 1

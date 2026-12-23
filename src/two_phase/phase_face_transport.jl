@@ -449,8 +449,8 @@ end
 end
 
 @inline _three_point_upstream_cut(
-        face, selected, volume, old_fraction, new_fraction, liquid, ::Type{T},
-    ) where {T} = false
+    face, selected, volume, old_fraction, new_fraction, liquid, ::Type{T},
+) where {T} = false
 @inline function _three_point_upstream_cut(
         face, selected::AbstractThreePointFluxScheme, volume,
         old_fraction, new_fraction, liquid::Bool, ::Type{T},
@@ -512,8 +512,8 @@ end
     if min(cm, cp, nm, np) < one(T) - T(64) * eps(T) ||
             excess_minus > zero(excess_minus) || excess_plus > zero(excess_plus) ||
             _three_point_upstream_cut(
-                face, selected, volume, old_fraction, new_fraction, liquid, T,
-            )
+            face, selected, volume, old_fraction, new_fraction, liquid, T,
+        )
         return _linear_phase_transport(
             face, schedule, flux, mesh, values, states,
         )
