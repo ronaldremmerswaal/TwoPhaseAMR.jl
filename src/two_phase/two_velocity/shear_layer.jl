@@ -146,6 +146,16 @@ end
     z < 0 && return max(0.0, 1 + 2z)
     return z <= 1 ? 1.0 : z >= 2.5 ? 0.0 : cospi((z - 1) / 3)^2
 end
+"""
+Weight of the momentum flux of a layer in the distance from the segment (in cells),
+zero where the search for its cells ends. On an inclined mesh the fluxes of a straight
+layer balance in a cell between faces at different distances: they must not fade
+where the layer still varies.
+"""
+@inline function _layer_extent(z)
+    z < 0 && return max(0.0, 1 + 2z)
+    return z <= 2.5 ? 1.0 : z >= 3.5 ? 0.0 : cospi((z - 2.5) / 2)^2
+end
 
 @inline _layer_offset(mesh, x, origin) = (
     _wrapped_delta(x[1] - origin[1], mesh.extent[1], mesh.periodic[1]),
@@ -415,7 +425,7 @@ Fit the layer of every interface segment to the phase velocities `u` on the face
 slots of the wet geometry `s`. `work.fits`
 holds the layers, `work.traces` the wet face segments near them with normalised
 weights: a quantity of face slot `i` is the sum over its traces of
-`weight * value(fits[fit], za, zb)`. The weights fall to zero 2.5 cells from the
+`weight * value(fits[fit], za, zb)`. The weights fall to zero 3.5 cells from the
 interface. Without shear, viscosity or enough cells there is no layer.
 """
 function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosity)
@@ -485,7 +495,7 @@ function shear_layers!(work::ShearLayerWorkspace, s, field, u, density, viscosit
         z = (trace.za + trace.zb) / 2
         f = mod1(trace.slot, n)
         work.traces[k] = ShearLayerTrace(
-            trace.slot, trace.fit, w * _layer_reach(z / s.topology.area[f]), trace.za, trace.zb
+            trace.slot, trace.fit, w * _layer_extent(z / s.topology.area[f]), trace.za, trace.zb
         )
     end
     return work
@@ -511,15 +521,40 @@ function _layer_traces!(work, s, fit, k, id, h)
         slope = (p == 1 ? -1.0 : 1.0) * fit.normal[3 - face.axis]
         along = abs(slope) > 1.0e-12 ? shift / slope : 0.0
         x = face.axis == 1 ? (x[1], x[2] + along) : (x[1] + along, x[2])
-        # Between two interfaces the near one dominates.
+        # Between two interfaces the near one dominates, by far: the other one tells
+        # only the velocity between them and must not dilute the layer.
         z = (za + zb) / 2h
         w = fit.length * _layer_window((tangent[1] * x[1] + tangent[2] * x[2]) / h) *
-            _layer_reach(z) / (z^2 + 0.01)
+            _layer_extent(z) / (z^2 + 0.01)^2
         w > 1.0e-14 * h || continue
         work.total[slot] += w
         push!(work.traces, ShearLayerTrace(slot, k, w, za, zb))
     end
     return
+end
+
+"""
+    interface_velocity!(velocity, work, s, phases, apertures) -> velocity
+
+Velocity of the interface on the faces around it: the flow through the face without
+the excess of the fitted layers over the velocity of the interface. It is uniform
+along a straight layer, and the flow itself where there is no layer.
+"""
+function interface_velocity!(velocity, work::ShearLayerWorkspace, s, phases, apertures)
+    for f in eachindex(s.mesh.faces)
+        velocity[f] = 0.0
+        for p in 1:2
+            iszero(apertures[p][f]) || (velocity[f] += apertures[p][f] * phases[p].interior[f])
+        end
+    end
+    n = length(s.mesh.faces)
+    for trace in work.traces
+        fit = work.fits[trace.fit]
+        f, p = mod1(trace.slot, n), cld(trace.slot, n)
+        velocity[f] -= trace.weight * apertures[p][f] *
+            layer_tangent(fit)[s.mesh.faces[f].axis] * layer_excess(fit, p, trace.za, trace.zb)
+    end
+    return velocity
 end
 
 """

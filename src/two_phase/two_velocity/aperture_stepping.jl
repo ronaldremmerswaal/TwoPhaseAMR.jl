@@ -139,9 +139,14 @@ function _aperture_step!(
     layered = model.interphase_drag isa ShearLayer
     circulation = layered ? nothing : w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
+    order = phase.forward ? (1, 2) : (2, 1)
+    layered && interface_velocity!(
+        w.sliding.interface.interior, w.layer, old.s, w.carrier,
+        (state.advection.liquid_aperture, state.advection.gas_aperture)
+    )
     _advect_transport_substep!(
-        model.interface, w.carrier, dt, state.advection;
-        scalars = model.scalars, sweep_order = phase.forward ? (1, 2) : (2, 1)
+        model.interface, layered ? w.sliding : w.carrier, dt, state.advection;
+        scalars = model.scalars, sweep_order = layered ? (order,) : order
     )
     isnothing(circulation) || _restore_slip_curl!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward

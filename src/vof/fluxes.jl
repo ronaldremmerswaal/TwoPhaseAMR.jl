@@ -136,6 +136,9 @@ function _swept_fraction(
     return clamp(_polygon_area(liquid_polygon) / target, zero(T), one(T))
 end
 
+# Faces of a sweep in the direction `axis`, or in several directions at once.
+@inline _swept(face, axis) = face.axis in axis
+
 """Populate the carrier and phase swept volumes for one one-velocity sweep."""
 function _compute_directional_wy_fluxes!(
         field::InterfaceField{T}, velocity::FaceVelocity, dt,
@@ -266,7 +269,11 @@ function _advect_wy!(
             "interface and workspace must be the same object",
         )
     )
-    sweep_order in ((1, 2), (2, 1)) || throw(ArgumentError("sweep_order must be (1,2) or (2,1)"))
+    combined = sweep_order isa Tuple{NTuple{2, Int}}
+    (combined ? only(sweep_order) : sweep_order) in ((1, 2), (2, 1)) ||
+        throw(ArgumentError("sweep_order must be (1,2) or (2,1)"))
+    combined && !(isempty(staggered_scalars) && isnothing(momentum)) &&
+        throw(ArgumentError("transport in both directions at once moves the interface and cell scalars only"))
     isfinite(dt) && dt > 0 || throw(ArgumentError("dt must be finite and positive"))
     if check_timestep
         limit = stable_timestep(velocity, work)
@@ -377,7 +384,7 @@ function _advect_wy!(
                     )
                     face_index = work.cell_faces[pointer]
                     face = mesh.faces[face_index]
-                    face.axis == axis || continue
+                    _swept(face, axis) || continue
                     orientation = work.cell_face_orientations[pointer]
                     volume = work.open_flux[face_index]
                     liquid_flux = work.liquid_flux[face_index]
@@ -437,7 +444,7 @@ function _advect_wy!(
                         )
                         face_index = work.cell_faces[pointer]
                         face = mesh.faces[face_index]
-                        face.axis == axis || continue
+                        _swept(face, axis) || continue
                         orientation = work.cell_face_orientations[pointer]
                         liquid_cm = _conditional_fraction(field, face.minus)
                         liquid_cp = _conditional_fraction(field, face.plus)
@@ -478,18 +485,18 @@ function _advect_wy!(
                                 scalar_interface,
                             flux >= 0 ?
                                 _phase_upstream_value(
-                                    values, face.minus, axis, -1
+                                    values, face.minus, face.axis, -1
                                 ) :
                                 _phase_upstream_value(
-                                    values, face.plus, axis, 1
+                                    values, face.plus, face.axis, 1
                                 ),
                             (
-                                mesh.blocks[face.minus.block].spacing[axis] +
-                                    mesh.blocks[face.plus.block].spacing[axis]
+                                mesh.blocks[face.minus.block].spacing[face.axis] +
+                                    mesh.blocks[face.plus.block].spacing[face.axis]
                             ) / 2 / (
                                 flux >= 0 ?
-                                    mesh.blocks[face.minus.block].spacing[axis] :
-                                    mesh.blocks[face.plus.block].spacing[axis]
+                                    mesh.blocks[face.minus.block].spacing[face.axis] :
+                                    mesh.blocks[face.plus.block].spacing[face.axis]
                             ),
                         )
                         intrinsic = values_block[ii, jj]
@@ -514,7 +521,7 @@ function _advect_wy!(
                             work.cell_face_offsets[cell + 1] - 1
                         )
                         face_index = work.cell_faces[pointer]
-                        mesh.faces[face_index].axis == axis || continue
+                        _swept(mesh.faces[face_index], axis) || continue
                         volume = work.open_flux[face_index]
                         liquid = work.liquid_flux[face_index]
                         if !iszero(liquid)

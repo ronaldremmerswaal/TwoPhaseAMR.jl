@@ -15,8 +15,10 @@ struct Stripes
     frame::NTuple{2, Float64}
     wave::Float64
 end
-Stripes(; p = 0, q = 1, offset = 0.0, D = (0.01, 0.01), density = (1.0, 1.0),
-    viscosity = (1.0e-5, 1.0e-5), frame = (0.0, 0.0), wave = 0.0) =
+Stripes(;
+    p = 0, q = 1, offset = 0.0, D = (0.01, 0.01), density = (1.0, 1.0),
+    viscosity = (1.0e-5, 1.0e-5), frame = (0.0, 0.0), wave = 0.0
+) =
     Stripes(p, q, offset, D, density, viscosity, frame, wave)
 
 _normal(c::Stripes) = (-c.p, c.q) ./ hypot(c.p, c.q)
@@ -104,6 +106,70 @@ end
     end
 end
 
+_distance(a, b) = maximum(k -> maximum(abs, interior(a, k) .- interior(b, k)), eachindex(a.mesh.blocks))
+
+# Liquid and gas slide along the interface with different velocities. However the
+# faces cut an inclined interface, that does not move it. A common velocity shifts it.
+@testset "shear layer: sliding phases do not move the interface" begin
+    # Rayleigh layers: the thicknesses are as the roots of the kinematic viscosities
+    layers = (
+        (; D = (0.2, 0.2) ./ 16, density = (1.0, 1.0), viscosity = (1.0e-5, 1.0e-5)),
+        (; D = (0.1, 0.2) ./ 16, density = (1.0, 0.1), viscosity = (1.0e-5, 4.0e-6)),
+    )
+    for (p, q) in ((0, 1), (1, 2), (1, 1)), offset in (0.0, 0.02, 0.3), layer in layers,
+            frame in ((0.0, 0.0), (0.7, 0.3))
+        stripes(at) = Stripes(; p, q, offset = at, frame, layer...)
+        s = _stripe_flow(stripes(offset))
+        dt = 0.2s.h
+        step!(s.flow, dt; max_cycles = 500)
+        exact = _stripe_flow(stripes(offset + (q * frame[2] - p * frame[1]) * dt / s.h)).model.interface
+        @test _distance(s.model.interface.fraction, exact.fraction) < 1.0e-6
+    end
+end
+
+@testset "shear layer: phases that move alike are transported by the sweeps" begin
+    mesh = BlockTreeMesh(;
+        base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true), max_level = 1,
+        refine = (key, origin, extent) -> key.level == 0 && origin[1] < 0.4,
+    )
+    velocity = FaceVelocity(mesh)
+    for (i, face) in pairs(mesh.faces)
+        velocity.interior[i] = (0.7, -0.4)[face.axis]
+    end
+    sweeps, sliding = map(1:2) do _
+        InterfaceField(mesh, (x, y) -> hypot(x - 0.45, y - 0.5) - 0.2; lipschitz = 1)
+    end
+    start = deepcopy(sliding.fraction)
+    phases = (velocity, velocity)
+    work = map(field -> WYAdvectionWorkspace(field, phases), (sweeps, sliding))
+    alike = SL.SlidingPhases(phases, mesh)
+    copyto!(alike.interface.interior, velocity.interior)
+    for order in ((1, 2), (2, 1), (1, 2), (2, 1))
+        advect!(sweeps, phases, 0.01, work[1]; sweep_order = order)
+        SL.reconstruct!(sliding)
+        SL._freeze_phase_apertures!(sliding, work[2])
+        SL._advect_transport_substep!(sliding, alike, 0.01, work[2]; sweep_order = (order,))
+    end
+    @test _distance(sliding.fraction, start) > 0.1
+    @test _distance(sliding.fraction, sweeps.fraction) < 1.0e-12
+end
+
+# Cells run empty and full in a violent flow. What they lack of a phase is held
+# back, volume and bounds are kept up to the fragments below `fraction_floor`.
+@testset "shear layer: volume and bounds in a rough flow" for refined in (false, true)
+    s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, D = (0.2, 0.2) ./ 16, density = (1.0, 0.1), wave = 2.0); refined)
+    random = MersenneTwister(3)
+    SL._aperture_scatter!(s.flow.velocity, s.op, s.u .+ 0.3 .* randn(random, length(s.u)))
+    project!(s.flow; max_cycles = 500)
+    volume() = diagnostic_value(PhaseVolume(), simulation_state(s.flow))
+    before = volume()
+    for _ in 1:10
+        step!(s.flow, 0.5 * stable_timestep(s.flow); max_cycles = 500)
+    end
+    @test maximum(abs, volume() .- before) < 1.0e-9
+    @test all(b -> all(0 .<= interior(s.model.interface.fraction, b) .<= 1), eachindex(s.mesh.blocks))
+end
+
 @testset "shear layer: momentum and dissipation" for refined in (false, true)
     c = Stripes(; p = 0, offset = 0.02, D = (0.2, 0.3) ./ 16, density = (1.0, 0.1), viscosity = (1.0e-5, 4.0e-6), frame = (0.1, 0.2), wave = 0.3)
     s = _stripe_flow(c; refined)
@@ -113,7 +179,8 @@ end
         step!(s.flow, 0.1s.h; max_cycles = 500)
     end
     after = diagnostic_value(LinearMomentum(), simulation_state(s.flow))
-    @test maximum(abs, after .- before) < 1.0e-11
+    # Round-off, but for the fragments below `fraction_floor` that are dropped at grid lines.
+    @test maximum(abs, after .- before) < 1.0e-9
     # The stresses dissipate for any velocities and any step, slivers included.
     op = SL._aperture_operator!(s.state)
     w = s.state.projection_workspace

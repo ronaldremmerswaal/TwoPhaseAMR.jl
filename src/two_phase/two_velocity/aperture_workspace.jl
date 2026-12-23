@@ -17,6 +17,7 @@ mutable struct ApertureWorkspace{T, M}
     values::Vector{T}
     start::Vector{T}
     layer::ShearLayerWorkspace
+    sliding::Union{Nothing, SlidingPhases{T, M}}    # with ShearLayer
     tied::Bool                  # stock sliver inertia (false with ShearLayer)
 end
 
@@ -67,7 +68,7 @@ function _two_velocity_projection_workspace(s::ApertureSolver{T}) where {T}
         ntuple(_ -> FaceVelocity(m, T), 2),
         circulation, isnothing(circulation) ? nothing : _WetSolvers(s), nothing, nothing,
         isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[],
-        ShearLayerWorkspace(), true
+        ShearLayerWorkspace(), nothing, true
     )
 end
 
@@ -76,6 +77,7 @@ function _two_velocity_projection_workspace(s::ApertureSolver, model)
     if model.interphase_drag isa ShearLayer
         isnothing(s.interface.geometry) ||
             throw(ArgumentError("ShearLayer does not support embedded solids"))
+        w.sliding = SlidingPhases(w.carrier, s.interface.mesh)
         w.tied = false
     end
     return w

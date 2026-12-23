@@ -406,8 +406,9 @@ function _layer_squares!(w, s, Qt, layer, mu)
         f, p = mod1(t.slot, n), cld(t.slot, n)
         across = fit.normal[s.mesh.faces[f].axis]
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-        shape.weight > 0 && s.V[i, p] > 0 && s.V[j, p] > 0 && !iszero(across) || continue
         h, D = s.topology.area[f], shape.D[p]
+        weight = t.weight * shape.weight * _layer_reach((t.za + t.zb) / 2h)
+        weight > 0 && s.V[i, p] > 0 && s.V[j, p] > 0 && !iszero(across) || continue
         difference = _unit_layer_cell(w, s, Qt, t.fit, fit, shape.D, mu, j, p) -
             _unit_layer_cell(w, s, Qt, t.fit, fit, shape.D, mu, i, p)
         C = s.apertures[t.slot] * h * across * _gauss_mean(t.za / D, t.zb / D) / difference
@@ -416,7 +417,7 @@ function _layer_squares!(w, s, Qt, layer, mu)
         C = min(C, 4mu[p] * s.apertures[t.slot] * max(1.0, h / D))
         _tangential!(rows, w, Qt, layer_tangent(fit), j, p, 1.0)
         _tangential!(rows, w, Qt, layer_tangent(fit), i, p, -1.0)
-        _close!(rows, t.weight * shape.weight * C)
+        _close!(rows, weight * C)
     end
     return
 end
@@ -549,6 +550,7 @@ function _near_squares!(w, s, Qt, layer, diffusion, mu)
     for t in layer.traces       # in the order of the fits
         fit, shape = layer.fits[t.fit], w.shapes[t.fit]
         h, tangent = s.topology.spacing[fit.cells[1]], layer_tangent(fit)
+        _layer_reach((t.za + t.zb) / 2h) > 0 || continue
         for e in nzrange(strain, mod1(t.slot, n))
             q = rowvals(strain)[e]
             seen[q] == t.fit && continue
