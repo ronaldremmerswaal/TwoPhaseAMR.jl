@@ -380,14 +380,16 @@ Velocities of two phases that slide along their interface, and the velocity
 `interface` of the interface itself.
 
 The directional sweeps with this one velocity move the interface and the cell
-scalars. Relative to it the phases only slide: each passes its wet part of a face,
-and the moved interface in the cell upwind says what that part contains. Phases
-that move alike are transported as by the sweeps. `fraction` holds the volume
-fractions of the start; the other arrays are work space of a step.
+scalars. Relative to it the phases only slide: each passes its wet part of a face.
+The flow `resolved` of the layer profiles keeps its phase; for the rest, the moved
+interface in the cell upwind says what that part contains. Phases that move alike
+are transported as by the sweeps. `fraction` holds the volume fractions of the
+start; the other arrays are work space of a step.
 """
 struct SlidingPhases{T, M}
     phases::NTuple{2, FaceVelocity{T, M}}
     interface::FaceVelocity{T, M}
+    resolved::NTuple{2, Vector{T}}  # relative flow of the phases that the layers carry
     fraction::CellField{T, M}
     swept::NTuple{2, Vector{T}}     # volumes of the phases through the faces in the sweeps
     lower::Vector{Bool}             # the liquid part of a face is its lower one
@@ -398,7 +400,7 @@ end
 function SlidingPhases(phases::NTuple{2, FaceVelocity{T}}, mesh) where {T}
     faces, cells = length(mesh.faces), ncells(mesh)
     return SlidingPhases(
-        phases, FaceVelocity(mesh, T), CellField(mesh, T), (zeros(T, faces), zeros(T, faces)),
+        phases, FaceVelocity(mesh, T), (zeros(T, faces), zeros(T, faces)), CellField(mesh, T), (zeros(T, faces), zeros(T, faces)),
         zeros(Bool, faces), (zeros(T, cells), zeros(T, cells)), zeros(T, cells), zeros(Int8, cells),
     )
 end
@@ -437,10 +439,12 @@ function _advect_transport_substep!(
     return field
 end
 
-# Each phase passes its wet part of a face at u - V and carries the liquid that the
-# cell upwind holds in that part.
+# Each phase passes its wet part of a face at u - V. What the layers carry of that is the
+# flow of their profile, which closes around the wet part of every cell wherever the layer
+# lies, so that a straight layer moves exactly. The rest carries the liquid that the cell
+# upwind holds in that part.
 function _add_sliding_volumes!(work, field, velocity::SlidingPhases{T}, dt) where {T}
-    (; phases, interface, lower) = velocity
+    (; phases, interface, resolved, lower) = velocity
     mesh = field.mesh
     apertures = (work.liquid_aperture, work.gas_aperture)
     @_parallel for index in eachindex(mesh.faces)
@@ -451,12 +455,13 @@ function _add_sliding_volumes!(work, field, velocity::SlidingPhases{T}, dt) wher
             iszero(aperture) && continue
             u = phases[p].interior[index]
             open += aperture * u
-            relative = u - interface.interior[index]
-            donor = relative >= 0 ? face.minus : face.plus
+            rest = aperture * (u - interface.interior[index]) - resolved[p][index]
+            donor = rest >= 0 ? face.minus : face.plus
             lo, _ = _phase_subface_interval(field, face, index, donor, p == 1, nothing, aperture, lower[index])
             width = _frozen_subface_width(field, work, face, index, donor, p == 1, nothing)
-            liquid += aperture * relative * _liquid_on_subface(field, face, donor, relative, lo, width)
+            liquid += rest * _liquid_on_subface(field, face, donor, rest, lo, width)
         end
+        liquid += resolved[1][index]
         volume = T(dt) * face.area
         work.open_flux[index] = volume * open
         work.liquid_flux[index] += volume * liquid

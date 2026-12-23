@@ -29,7 +29,8 @@ function _aperture_prepare!(velocity, state, op, model)
         # velocities do not bound: the time step has to.
         V = w.sliding.interface
         interface_velocity!(
-            V.interior, w.layer, op.s, w.carrier, _current_phase_face_apertures!(model.interface)
+            V.interior, w.layer, op.s, w.carrier, _current_phase_face_apertures!(model.interface),
+            w.sliding.resolved
         )
         return w.carrier, 0.5 / stable_timestep(V, state.advection; cfl = 0.5)
     end
@@ -57,9 +58,9 @@ end
         nonzeros(M)[first(old)] == nonzeros(N)[first(new)]
 end
 
-# `impulse` is the momentum that shear layers add to the cells; their inertia has no
+# `layer` adds the momentum of shear layers to the right hand side; their inertia has no
 # ties, and the slaving of the slivers merges the copies of a normal.
-function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; impulse = nothing)
+function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer = nothing)
     before, after = old.metric, new.metric
     flux = (wy.liquid_flux, wy.gas_flux)
     # Identifying normals is not the disappearance of a phase. Keep both
@@ -90,7 +91,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; impul
         end
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
         A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs)
-        isnothing(impulse) || mul!(rhs, work.columns.mid', impulse, 1.0, 1.0)
+        isnothing(layer) || layer(rhs, work.columns)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
         reduced = resize!(work.rhs, length(slots))
@@ -104,7 +105,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; impul
             # is decided afterwards, by its partner: the rounding error of the
             # momentum of a full cell is small enough.
             nf, speed = length(new.s.mesh.faces), norm(u, Inf)
-            negligible = isnothing(impulse) ? nothing :
+            negligible = isnothing(layer) ? nothing :
                 [new.s.density[cld(j, nf)] * new.s.topology.area[mod1(j, nf)]^2 * speed for j in slots]
             x, _ = _wet_krylov!(work, A, reduced, _WetBlock(work, A, band, factor), false, limit, negligible)
             for (i, j) in pairs(slots)
@@ -112,7 +113,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; impul
             end
         end
     end
-    if !isempty(new.shared) && isnothing(impulse)
+    if !isempty(new.shared) && isnothing(layer)
         mul!(v, new.lift, _aperture_inverse(work, new, new.lift' * (after.M * v)))
     end
     return v
@@ -146,6 +147,7 @@ function _aperture_step!(
     circulation = layered ? nothing : w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
     order = phase.forward ? (1, 2) : (2, 1)
+    layered && layer_shifts!(w.layer, old.s, w.sliding.interface.interior, dt)
     _advect_transport_substep!(
         model.interface, layered ? w.sliding : w.carrier, dt, state.advection;
         scalars = model.scalars, sweep_order = layered ? (order,) : order
@@ -153,10 +155,9 @@ function _aperture_step!(
     isnothing(circulation) || _restore_slip_curl!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward
     op = _aperture_operator!(state)
-    impulse = layered ? shear_layer_impulse!(
-            w.layer, old.s, (state.advection.liquid_flux, state.advection.gas_flux), model.density, dt
-        ) : nothing
-    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit; impulse)
+    flux = (state.advection.liquid_flux, state.advection.gas_flux)
+    layer = layered ? (rhs, columns) -> _add_layer_momentum!(rhs, w.layer, old, op, columns, flux, model.density, dt) : nothing
+    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit; layer)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
         _body_force_substep!(state.convected, dt, time + dt / 2, force)
@@ -167,6 +168,14 @@ function _aperture_step!(
         _aperture_sources!(v, op, model, phase, dt, unresolved, w.solvers, cycle_limit)
     enforce_no_permeation!(velocity)
     return _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, dt, tolerance, cycle_limit)
+end
+
+# What the layers add to the central transport of momentum from `old` to `new`.
+function _add_layer_momentum!(rhs, layer, old, new, columns, flux, density, dt)
+    impulse = shear_layer_impulse!(layer, old.s, flux, density, dt, columns.mid_t, old.metric.M, new.metric.M)
+    # the map with the cells that a flux only passes through, as the transport has it
+    mul!(rhs, columns.mid_t, impulse, 1.0, 1.0)
+    return layer_stabilisation!(rhs, layer, old.s, old.metric, new.metric, new.s.Q)
 end
 
 # Stress of the layers of the new interface, then the forces. Transport and stress

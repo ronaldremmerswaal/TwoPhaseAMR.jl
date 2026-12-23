@@ -313,6 +313,34 @@ end
     end
 end
 
+# Momentum of the two phases of every cell.
+function _cell_momentum(op, u)
+    c = op.s.Q * u
+    return [
+        sum(op.s.density[p] * op.s.V[k, p] * c[4(k - 1) + 2(p - 1) + e] for p in 1:2)
+            for e in 1:2, k in axes(op.s.V, 1)
+    ]
+end
+
+# A flat layer carried several cells across the grid without viscosity: aligned and thinner
+# than the cells, and inclined and a cell thick.
+@testset "shear layer: a carried flat layer keeps its momentum" begin
+    frame = (0.7, 0.3)
+    for (p, q, D, bound) in ((0, 1, 0.25, 5.0e-3), (1, 1, 1.0, 1.5e-2))
+        stripes(at) = Stripes(; p, q, offset = at, D = (D, D) ./ 16, frame, viscosity = (1.0e-9, 1.0e-9))
+        s = _stripe_flow(stripes(0.3))
+        dt = 0.2s.h
+        for _ in 1:40
+            step!(s.flow, dt; max_cycles = 500)
+        end
+        exact = _stripe_flow(stripes(0.3 + (q * frame[2] - p * frame[1]) * 40dt / s.h))
+        op = SL._aperture_operator!(s.state)
+        u = SL._aperture_gather!(zeros(length(exact.u)), op, s.flow.velocity)
+        # largest error in a cell, per cell area and velocity jump
+        @test maximum(abs, _cell_momentum(op, u) - _cell_momentum(exact.op, exact.u)) < bound * s.h^2
+    end
+end
+
 @testset "shear layer: phases that move alike are transported by the sweeps" begin
     mesh = BlockTreeMesh(;
         base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true), max_level = 1,
