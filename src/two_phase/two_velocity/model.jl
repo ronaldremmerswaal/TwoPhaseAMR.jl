@@ -12,11 +12,14 @@ supplies what the phase averages do not contain: the momentum flux of the
 velocity variation inside a cell, the velocity of the fluid that crosses a face
 inside the layer, and the tangential stresses. The remainder of the velocity
 field, which the layer does not represent, keeps the discretisation of the bulk.
-A layer that the mesh resolves, thicker than about three cells, is left to that
-discretisation altogether. Phase averages do not show how thin a layer inside one
-cell is: the fit takes no layer to be thinner than `sqrt(4ν h / |slip|)`, at
-least as old as the passage of one cell at the slip velocity. Right after an
-impulsive start, for the time `h / |slip|`, the traction is therefore too small.
+For a layer that the mesh resolves, thicker than about three cells, the stresses
+are left to that discretisation; the momentum flux of the profile and the velocity
+of the interface still use it. A thickness near 20 cells, or near 10 times the
+reach of its phase's data, or an interface velocity outside the data, switches the
+layer off. Phase averages do not show how thin a layer inside one cell is: the fit
+takes no layer to be thinner than `sqrt(4ν h / |slip|)`, at least as old as the
+passage of one cell at the slip velocity. Right after an impulsive start, for the
+time `h / |slip|`, the traction is therefore too small.
 There are no extra unknowns and no parameters of the flow to supply. The
 corrections are fluxes between cells of one phase: they conserve the momentum,
 are Galilean invariant and vanish without shear. A time step keeps nothing from
