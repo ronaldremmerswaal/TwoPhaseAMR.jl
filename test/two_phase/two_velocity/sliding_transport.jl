@@ -119,7 +119,8 @@ end
         base_mesh = (8, 8), block_size = (4, 4), max_level = 1, periodic = (true, true),
         adaptation = MeshAdaptationOptions(; coarsen_delay = 0),
     )
-    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.48, y - 0.49) - 0.27; lipschitz = 1)
+    # the default floor rounds a fraction in one of the steps, 4e-11 of the volume
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.48, y - 0.49) - 0.27; lipschitz = 1, fraction_floor = 1.0e-12)
     physics = TwoPhase(field; density = (1.0, 0.1), dynamic_viscosity = (1.0e-4, 1.0e-5), surface_tension = 0.0)
     criterion = InterpolationErrorIndicator(
         field.fraction; E_refine = 2.0, E_coarsen = 1.0,

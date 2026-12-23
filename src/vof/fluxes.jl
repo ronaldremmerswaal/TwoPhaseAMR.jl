@@ -258,6 +258,7 @@ function _advect_wy!(
         reset_diagnostics = true,
         check_timestep = true,
         initial_geometry_prepared = false,
+        indicator_prepared = false,
         amr_interface_scheme =
             default_amr_interface_scheme(scheme)
     ) where {T}
@@ -321,7 +322,7 @@ function _advect_wy!(
         gas_carrier = @inbounds work.gas_carrier.blocks[b]
         @inbounds for j in first_j:last_j, i in 1:nx
             ii, jj = i + halo, j + halo
-            indicator[ii, jj] = fraction[ii, jj] > 0.5
+            indicator_prepared || (indicator[ii, jj] = fraction[ii, jj] > 0.5)
             gas_carrier[ii, jj] = one(T) - fraction[ii, jj]
         end
     end

@@ -463,33 +463,29 @@ end
     @test _distance(s.model.interface.fraction, start) < 1.0e-3
 end
 
-# Two cells of a column share the volume below the interface in a way that the height
-# functions do not see. The volumes that slide along the faces between such cells must be
-# those of which the capillary force takes the work.
-@testset "shear layer: volumes that slide do the work of the capillary force" begin
-    s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, D = (0.4, 0.4) ./ 32); N = 32)
-    field, mesh, w, work = s.model.interface, s.mesh, s.state.projection_workspace, s.state.advection
-    for b in eachindex(mesh.blocks)
-        a = interior(field.fraction, b)
-        for i in axes(a, 1), j in 1:(size(a, 2) - 1)
-            0 < a[i, j] < 1 && 0 < a[i, j + 1] < 1 || continue
-            a[i, j] -= 0.01
-            a[i, j + 1] += 0.01
+# A wavy layer is carried upwards through the rows of cells. Volumes that slide along an
+# interface that has already moved on put drops back into the cells that it has just left.
+@testset "shear layer: nothing stays behind in the cells that it leaves" begin
+    N = 16
+    s = _stripe_flow(Stripes(; offset = 0.3, D = (0.4, 0.4) ./ N, viscosity = (1.0e-6, 1.0e-6), frame = (0.0, 0.6), wave = 0.1); N)
+    behind = 0.0
+    for _ in 1:40
+        step!(s.flow, 0.15s.h; max_cycles = 500)
+        a = zeros(N, N)
+        for (b, block) in pairs(s.mesh.blocks), I in CartesianIndices(interior(s.model.interface.fraction, b))
+            i, j = round.(Int, block.origin .* N) .+ Tuple(I)
+            a[i, j] = interior(s.model.interface.fraction, b)[I]
+        end
+        # the two cells beyond an interface that is well inside its own cell
+        for i in 1:N, up in (-1, 1)
+            j = argmax(j -> minimum(a[i, mod1(j + k, N)] for k in -2:2), 1:N)
+            while a[i, mod1(j + up, N)] > 0.01
+                j += up
+            end
+            a[i, mod1(j, N)] < 0.95 && (behind = max(behind, a[i, mod1(j + up, N)], a[i, mod1(j + 2up, N)]))
         end
     end
-    op = SL._aperture_operator!(s.state)
-    SL._aperture_scatter!(s.flow.velocity, op, s.u)
-    velocity, _ = SL._aperture_prepare!(s.flow.velocity, s.state, op, s.model)
-    n, dt = length(mesh.faces), 1.0e-6s.h
-    exchange = map(1:n) do f
-        al, ag = op.s.apertures[f], op.s.apertures[n + f]
-        al > 0 && ag > 0 || return NaN
-        bl, bg = SL._mimetic_booked_carriers(field, mesh.faces[f], velocity, f, al, ag, s.model.density)
-        return bl * velocity[1].interior[f] + bg * velocity[2].interior[f]
-    end
-    SL._freeze_phase_apertures!(field, work)
-    SL._advect_transport_substep!(field, w.sliding, dt, work; sweep_order = (1, 2))
-    @test maximum(f -> isnan(exchange[f]) ? 0.0 : abs(work.liquid_flux[f] / (dt * s.h) - exchange[f]), 1:n) < 1.0e-3
+    @test behind == 0
 end
 
 # Gas slides over liquid above a curved bed, and against a cylinder in the interface.

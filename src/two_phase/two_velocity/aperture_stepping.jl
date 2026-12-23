@@ -55,7 +55,7 @@ function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, 
         end
         sweep[p].interior[f] = velocity
     end
-    _take_from_upstream!(slide, phases, op.s, field)
+    _slide_from_upstream!(slide, op.s, field)
     rate = _subtract_slip_curl!(circulation, sweep, op, field, rest)
     for p in 1:2
         slide[p] .+= circulation.z[p]
@@ -63,21 +63,21 @@ function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, 
     return rate
 end
 
-# The phases take what their upstream cell has on their part of the face, as in the sweeps.
-# The two cells of a face need not agree on its wet parts, and the capillary force does the
-# work of these volumes (`_mimetic_booked_carriers`): with the mean of the two cells the
-# interface would gain energy, and corrugations of a flat interface would grow.
-function _take_from_upstream!(slide, phases, s, field)
+# The two cells of a face need not agree on its wet part, of which the aperture is the mean.
+# A phase slides with the part that its upstream cell sees; where that would change the total
+# volume, the two phases share the difference. The correction vanishes for a smooth interface
+# as the third derivative of its height does. Without it, corrugations of an inclined interface
+# that the height functions do not see grow.
+function _slide_from_upstream!(slide, s, field)
     n = length(s.mesh.faces)
     for (f, face) in pairs(s.mesh.faces)
         al, ag = s.apertures[f], s.apertures[n + f]
         al > 0 && ag > 0 || continue
-        flow = slide[1][f], slide[2][f]
-        donor(p) = phases[p].interior[f] >= 0 ? face.minus : face.plus
-        liquid = flow[1] / al * _mimetic_carried_liquid(field, face, f, donor(1), true, al) +
-            flow[2] / ag * _mimetic_carried_liquid(field, face, f, donor(2), false, ag)
-        slide[1][f] = liquid
-        slide[2][f] = flow[1] + flow[2] - liquid
+        liquid, gas = slide[1][f] / al, slide[2][f] / ag
+        seen(flow) = _face_aperture(field, field.geometry, face, flow >= 0 ? face.minus : face.plus)
+        change = ((seen(liquid) - al) * liquid + (seen(gas) - al) * gas) / 2
+        slide[1][f] += change
+        slide[2][f] -= change
     end
     return slide
 end
