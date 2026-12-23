@@ -25,6 +25,9 @@ function TwoPhaseModel(
         ),
     )
     _check_interphase_drag(interphase_drag, pressure_projection)
+    interphase_drag isa ShearLayer && !all(>(0), physics.dynamic_viscosity) && throw(
+        ArgumentError("ShearLayer requires two viscous phases: both dynamic viscosities must be positive"),
+    )
     _validate_two_velocity_projection(pressure_projection, interface)
     any(a -> interface.mesh.periodic[a] && !iszero(physics.gravity[a]), 1:2) &&
         throw(ArgumentError("gravity requires nonperiodic boundaries in its direction"))

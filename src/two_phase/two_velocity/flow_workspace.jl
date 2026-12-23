@@ -85,6 +85,7 @@ function _reconfigure_two_velocity_flow_workspace(state, model, advection)
         for carrier in work.carrier
             _resize_zero_velocity!(carrier, mesh)
         end
+        isnothing(work.sliding) || (work.sliding = SlidingPhases(work.carrier, mesh))
         work.circulation = _ApertureCirculation(mesh)
         # A standalone AMR workspace can transfer the public pair without
         # sharing this solver cache. Its next gather still needs the new size.

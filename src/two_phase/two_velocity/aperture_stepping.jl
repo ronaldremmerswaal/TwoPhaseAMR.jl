@@ -25,7 +25,13 @@ function _aperture_prepare!(velocity, state, op, model)
     _aperture_carrier!(w.carrier, op, u)
     if model.interphase_drag isa ShearLayer
         shear_layers!(w.layer, op.s, model.interface, u, model.density, model.dynamic_viscosity)
-        return w.carrier, 0.0
+        # The sweeps move the interface with its own velocity, which the phase
+        # velocities do not bound: the time step has to.
+        V = w.sliding.interface
+        interface_velocity!(
+            V.interior, w.layer, op.s, w.carrier, _current_phase_face_apertures!(model.interface)
+        )
+        return w.carrier, 0.5 / stable_timestep(V, state.advection; cfl = 0.5)
     end
     rate = isnothing(w.circulation) ? 0.0 :
         _subtract_slip_curl!(w.circulation, w.carrier, op, state.projection_solver.interface, u)
@@ -140,10 +146,6 @@ function _aperture_step!(
     circulation = layered ? nothing : w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
     order = phase.forward ? (1, 2) : (2, 1)
-    layered && interface_velocity!(
-        w.sliding.interface.interior, w.layer, old.s, w.carrier,
-        (state.advection.liquid_aperture, state.advection.gas_aperture)
-    )
     _advect_transport_substep!(
         model.interface, layered ? w.sliding : w.carrier, dt, state.advection;
         scalars = model.scalars, sweep_order = layered ? (order,) : order

@@ -1,0 +1,177 @@
+module SlidingTransportTests
+using Test, TwoPhaseAMR
+const TP = TwoPhaseAMR
+
+layer_model() = TwoVelocityModel(FluxMimeticProjection(), ShearLayer())
+periodic_mesh(n; kwargs...) = BlockTreeMesh(; base_mesh = (n, n), block_size = (8, 8), periodic = (true, true), kwargs...)
+cells(mesh, field) = [field.blocks[b][i + mesh.halo, j + mesh.halo] for b in eachindex(mesh.blocks) for j in 1:mesh.block_size[2] for i in 1:mesh.block_size[1]]
+
+# A wavy layer that the interface velocity carries across the grid lines while its phases
+# slide against each other. Exactly, the wave only translates.
+function moving_wave_amplitude(; n = 16, V = 0.4, slip = 0.2, steps = 20)
+    h = 1 / n
+    mesh = periodic_mesh(n)
+    field = InterfaceField(mesh, (x, y) -> max(0.25 - y, y - 0.5 + 0.4h - 0.05h * cospi(4x)); lipschitz = 1.5)
+    liquid, gas = FaceVelocity(mesh), FaceVelocity(mesh)
+    sliding = TP.SlidingPhases((liquid, gas), mesh)
+    for (f, face) in pairs(mesh.faces)
+        sliding.interface.interior[f] = face.axis == 1 ? 0.0 : V
+    end
+    work = WYAdvectionWorkspace(field, (liquid, gas))
+    function amplitude()
+        column = zeros(n)
+        for (b, block) in pairs(mesh.blocks), j in 1:8, i in 1:8
+            column[round(Int, (block.origin[1] + (i - 0.5) * h) * n + 0.5)] += h * interior(field.fraction, b)[i, j]
+        end
+        return abs(sum(column .* cispi.(-4 .* ((1:n) .- 0.5) ./ n)))
+    end
+    initial = amplitude()
+    for k in 1:steps
+        TP.reconstruct!(field)
+        TP._freeze_phase_apertures!(field, work)
+        al, ag = TP._current_phase_face_apertures!(field)
+        for (f, face) in pairs(mesh.faces)
+            liquid.interior[f] = face.axis == 1 ? slip : V
+            # no net volume of the slip through a face
+            gas.interior[f] = face.axis == 2 ? V : al[f] > 0 && ag[f] > 0 ? -al[f] * slip / ag[f] : 0.0
+        end
+        TP._advect_transport_substep!(field, sliding, h, work; sweep_order = (isodd(k) ? (1, 2) : (2, 1),))
+    end
+    return amplitude() / initial
+end
+
+# A row of cells with prescribed volumes through its faces: cell 3 gives more liquid than
+# it holds, and with that its receiver, cell 4, would give more gas than it holds. Cut back
+# one after the other, what the two keep would depend on which of them comes first.
+# Returns the liquid through the faces; face `k` lies between cells `k` and `k + 1`.
+function limited_row(; mirrored)
+    n = 8
+    mesh = periodic_mesh(n)
+    field = InterfaceField(mesh, (x, y) -> y - 0.5; lipschitz = 1.5)
+    velocity = FaceVelocity(mesh)
+    sliding = TP.SlidingPhases((velocity, velocity), mesh)
+    work = WYAdvectionWorkspace(field, (velocity, velocity))
+    start = [0.5, 0.5, 0.2, 0.9, 0.5, 0.5, 0.5, 0.5]
+    liquid = [0.0, 0.0, 0.5, 0.1, 0.0, 0.0, 0.0, 0.0]
+    interior(sliding.fraction, 1)[:, 4] .= mirrored ? reverse(start) : start
+    faces = zeros(Int, n)
+    for (f, face) in pairs(mesh.faces)
+        face.axis == 1 && abs(face.center[2] - 3.5 / n) < 1.0e-12 || continue
+        k = mod1(round(Int, face.center[1] * n), n)
+        faces[mirrored ? mod1(n - k, n) : k] = f
+    end
+    volume, sign = 1 / n^2, mirrored ? -1 : 1
+    work.open_flux[faces] .= 0.4sign * volume
+    work.liquid_flux[faces] .= sign * volume .* liquid
+    work.gas_flux[faces] .= work.open_flux[faces] .- work.liquid_flux[faces]
+    TP._limit_phase_fluxes!(work, sliding)
+    through = sign .* work.liquid_flux[faces] ./ volume
+    @test all(k -> 0 <= start[k] + through[mod1(k - 1, n)] - through[k] <= 1, 1:n)
+    return through
+end
+
+# Largest CFL number of a cell for the interface velocity of the state prepared by `stable_timestep`.
+function interface_cfl(flow, dt)
+    state = flow.workspace.two_phase.two_velocity[]
+    w, work = state.projection_workspace, state.advection
+    model = flow.system.two_phase
+    mesh = model.interface.mesh
+    V = zeros(length(mesh.faces))
+    TP.interface_velocity!(V, w.layer, w.op.s, w.carrier, TP._current_phase_face_apertures!(model.interface))
+    worst = 0.0
+    for cell in 1:ncells(mesh)
+        inflow = outflow = 0.0
+        for k in work.cell_face_offsets[cell]:(work.cell_face_offsets[cell + 1] - 1)
+            f = work.cell_faces[k]
+            out = work.cell_face_orientations[k] * V[f] * mesh.faces[f].area
+            outflow += max(out, 0)
+            inflow += max(-out, 0)
+        end
+        volume = mesh.blocks[div(cell - 1, prod(mesh.block_size)) + 1].volume
+        worst = max(worst, dt * max(inflow, outflow) / volume)
+    end
+    return worst
+end
+
+@testset "sliding transport: phases slide along the moved interface" begin
+    @test moving_wave_amplitude() < 1.3
+end
+
+@testset "sliding transport: the limiter does not depend on the order of the cells" begin
+    @test limited_row(; mirrored = false) ≈ limited_row(; mirrored = true) atol = 1.0e-12
+end
+
+@testset "sliding transport: the time step bound covers the interface velocity" begin
+    # A drop falls onto a pool: after a few steps the interface moves faster than the phases.
+    mesh = BlockTreeMesh(; base_mesh = (32, 32), block_size = (8, 8), periodic = (false, false))
+    field = InterfaceField(mesh, (x, y) -> min(hypot(x - 0.5, y - 0.65) - 0.12, y - 0.3); lipschitz = 1.5)
+    physics = TwoPhase(field; density = (1.0, 1.0e-3), dynamic_viscosity = (1.0e-3, 1.0e-5), surface_tension = 1.0e-4, gravity = (0.0, -1.0))
+    rest = (x, y, t, d) -> 0.0
+    flow = FlowSimulation(mesh, physics; velocity_model = layer_model(), boundary = FreeSlip(), velocity = (rest, rest))
+    for n in 1:6
+        dt = stable_timestep(flow)
+        @test interface_cfl(flow, dt) <= 0.45 * (1 + 1.0e-6)
+        step!(flow, dt)
+    end
+end
+
+@testset "sliding transport: the mesh adapts" begin
+    mesh = BlockTreeMesh(;
+        base_mesh = (8, 8), block_size = (4, 4), max_level = 1, periodic = (true, true),
+        adaptation = MeshAdaptationOptions(; coarsen_delay = 0),
+    )
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 0.48, y - 0.49) - 0.27; lipschitz = 1)
+    physics = TwoPhase(field; density = (1.0, 0.1), dynamic_viscosity = (1.0e-4, 1.0e-5), surface_tension = 0.0)
+    criterion = InterpolationErrorIndicator(
+        field.fraction; E_refine = 2.0, E_coarsen = 1.0,
+        minimum_level = 1, maximum_level = 1, xmax = 0.46, t_end = 0.0035
+    )
+    speed = ((x, y, t, d) -> d == 1 ? 0.6 : -0.4, (x, y, t, d) -> d == 1 ? 0.2 : -0.4)
+    flow = FlowSimulation(mesh, physics; velocity_model = layer_model(), velocity = speed, adaptivity = Adaptivity(; criteria = criterion))
+    liquid = integrate(field)
+    sizes = map(1:6) do n
+        step!(flow, 0.001; tolerance = 1.0e-11)
+        ncells(mesh)
+    end
+    @test length(unique(sizes)) > 1     # refined and coarsened
+    @test integrate(field) ≈ liquid atol = 1.0e-12
+end
+
+# Inclined stripes whose phases slide past each other, with corners that are flushed many
+# times in a step, and a drop carried obliquely through the mesh.
+@testset "sliding transport: cell scalars, $name" for (name, steps) in (("sliding stripes", 8), ("carried drop", 40))
+    n, sliding = 16, name == "sliding stripes"
+    mesh = periodic_mesh(n)
+    level = sliding ? (x, y) -> (0.25 - abs(mod(-x + 2y - 0.02 / n, 1.0) - 0.5)) / sqrt(5) :
+        (x, y) -> hypot(x - 0.5, y - 0.5) - 0.23
+    field = InterfaceField(mesh, level; lipschitz = 1.5)
+    wave = (x, y) -> 1 + 0.5sinpi(4x)
+    varying = PhaseScalar(field; liquid = wave, gas = wave)
+    constant = PhaseScalar(field; liquid = 3.7, gas = -2.0)
+    tangent = (2, 1) ./ sqrt(5)
+    velocity = sliding ? ((x, y, t, d) -> -0.5tangent[d], (x, y, t, d) -> 0.5tangent[d]) :
+        ntuple(_ -> (x, y, t, d) -> (0.7, 0.3)[d], 2)
+    physics = TwoPhase(field; density = (1.0, 0.5), dynamic_viscosity = (1.0e-5, 5.0e-6), scalars = (varying, constant))
+    flow = FlowSimulation(mesh, physics; velocity_model = layer_model(), velocity)
+    content() = [integrate(q, phase) for q in (varying, constant), phase in (:liquid, :gas)]
+    before = content()
+    for _ in 1:steps
+        step!(flow, stable_timestep(flow); max_cycles = 500)
+        fraction = cells(mesh, field.conditional_fraction)
+        wet = (fraction .> 0, fraction .< 1)
+        @test all(x -> abs(x - 3.7) < 1.0e-10, cells(mesh, constant.liquid)[wet[1]])
+        @test all(x -> abs(x + 2.0) < 1.0e-10, cells(mesh, constant.gas)[wet[2]])
+        # the sweeps of the bulk are second order and overshoot a little
+        @test all(x -> 0.4 < x < 1.6, cells(mesh, varying.liquid)[wet[1]])
+        @test all(x -> 0.4 < x < 1.6, cells(mesh, varying.gas)[wet[2]])
+    end
+    @test content() ≈ before atol = 1.0e-9
+end
+
+@testset "sliding transport: two viscous phases are required" begin
+    mesh = periodic_mesh(8)
+    field = InterfaceField(mesh, (x, y) -> y - 0.5; lipschitz = 1)
+    physics = TwoPhase(field; density = (1.0, 0.1), dynamic_viscosity = (0.0, 0.0))
+    @test_throws ArgumentError FlowSimulation(mesh, physics; velocity_model = layer_model())
+end
+end
