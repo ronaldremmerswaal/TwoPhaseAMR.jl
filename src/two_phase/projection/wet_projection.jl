@@ -366,17 +366,22 @@ end
 """Build operators on active wet slots. The state and carrier have 2n slots,
 liquid then gas. Only `s.wet` is read. `lift` duplicates the grid-line normal;
 M, D and carrier operate on the independent unknowns (columns of lift).
+`tied` gives every wet part below half an aperture an inertia of the order of
+a full cell relative to its phase. Otherwise parts move freely in `metric.M`,
+the inertia of the transport; `inertia` (`M` on the independent unknowns) adds
+the stiffness of the `slivers`, so that forces and pressure move a sliver with
+its partner; `confidence` is that in the layers at every slot.
 """
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
         topology = nothing, factor_in_solver = false, scratch = nothing,
-        previous = nothing, work = WG.AssemblyScratch()
+        previous = nothing, work = WG.AssemblyScratch(), tied = true, confidence = Float64[]
     )
     if !isnothing(previous) && !TP._mimetic_topology_current(previous.s.topology, field.mesh)
         previous = nothing
     end
     s = WG.assemble(
-        field; density, margin, topology, scratch, work,
+        field; density, margin, topology, scratch, work, tied,
         previous = isnothing(previous) ? nothing : previous.s
     )
     shared = shared_normals(s)
@@ -389,6 +394,8 @@ function assemble(
     )
     metric.accepted || error("wet metric failed: $(metric.reason)")
     n = length(s.mesh.faces)
+    slivers = tied ? Tuple{Int, Int, Float64}[] : WG.slivers(s, confidence)
+    inertia = isempty(slivers) ? metric.M : metric.M + WG.sliver_stiffness(slivers, 2n)
     old_carrier = isnothing(previous) ? nothing : previous.carrier
     if isempty(shared)
         slots = s.wet
@@ -396,7 +403,7 @@ function assemble(
         ptr = isnothing(previous) ? Int[] : previous.lift.colptr
         vals = isnothing(previous) ? Float64[] : nonzeros(previous.lift)
         lift = SparseMatrixCSC(2n, k, copyto!(resize!(ptr, k + 1), 1:(k + 1)), slots, fill!(resize!(vals, k), 1))
-        M = WG.restrict(metric.M, slots, isnothing(previous) ? nothing : previous.M, work.index)
+        M = WG.restrict(inertia, slots, isnothing(previous) ? nothing : previous.M, work.index)
         carrier = carrier_map(
             s; field, shared, scratch, Qt, bulk = work.bulk, previous = old_carrier,
             index = work.index
@@ -408,12 +415,12 @@ function assemble(
             scratch, [slots; shared .+ n],
             [eachindex(slots); copycols], ones(length(s.wet)), 2n, length(slots)
         )
-        M = lift' * metric.M * lift
+        M = lift' * inertia * lift
         work.full = carrier_map(s; field, shared, scratch, Qt, bulk = work.bulk, previous = work.full)
         carrier = WG.product!(old_carrier, work.full, lift, scratch)
     end
     D = WG.product!(isnothing(previous) ? nothing : previous.D, s.D, carrier, scratch)
-    return (; s, metric, lift, slots, shared, M, D, carrier)
+    return (; s, metric, lift, slots, shared, M, D, carrier, slivers, inertia)
 end
 
 # Anchor the largest open cell in each connected component, breaking
@@ -513,7 +520,7 @@ and `carrier`, the velocities for the geometric WY sweeps, including CFL.
 """
 function project(op, u)
     (; M, D, lift, s, carrier) = op
-    b = lift' * (op.metric.M * u)
+    b = lift' * (op.inertia * u)
     moments = size(D, 1) - size(s.D, 1)
     rows = pressure_rows(s, moments)
     v, pressure = solve(M, D[rows, :], b)

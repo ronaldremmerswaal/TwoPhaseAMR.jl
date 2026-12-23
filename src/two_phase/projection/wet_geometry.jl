@@ -126,6 +126,43 @@ function ties!(add!, mesh, topology, apertures, density, inertia = nothing)
     return
 end
 
+"""Wet slots below half an aperture, each with the largest face of the same phase
+nearby as partner (the donor rule of `ties!`) and a stiffness: `(slot, partner,
+stiffness)`. A sliver has no velocity of its own: relative to its partner it moves with
+the fitted layer. The stiffness grows like `(SLIVER / a)^4` from zero at one half, per
+density and cell area. There must be no threshold, where faces of almost equal aperture
+would be treated differently. Without a layer it is that of `ties!`, which fades with the
+`confidence` in the layers at the slot (empty: no layers): larger parts of a layer have a
+velocity of their own, and to hold them back would damp the waves that the layer feeds."""
+function slivers(s, confidence)
+    n = length(s.mesh.faces)
+    pairs = Tuple{Int, Int, Float64}[]
+    for i in s.wet
+        a = s.apertures[i]
+        a < 0.5 || continue
+        f, p = mod1(i, n), cld(i, n)
+        slot(g) = g + (p - 1) * n
+        ring = TP._mimetic_face_ring(s.topology, f, s.mesh.faces[f].axis)
+        larger(g) = g > 0 && s.apertures[slot(g)] > a
+        j = TP._mimetic_donor(s.topology, s.mesh, ring, slot, larger, s.apertures)
+        j == 0 && continue
+        # A slot that has just become wet had no layer yet, its partner had.
+        c = isempty(confidence) ? 0.0 : max(confidence[i], confidence[j])
+        stiffness = min(SLIVER / a, 30.0)^4 - (2 * SLIVER)^4 + (1 - c) * (1 - 2a) * TP._MIMETIC_TIE_BETA
+        push!(pairs, (i, j, stiffness * s.density[p] * s.topology.area[f]^2))
+    end
+    return pairs
+end
+const SLIVER = 0.05
+
+function sliver_stiffness(pairs, n)
+    rows, cols, values = Int[], Int[], Float64[]
+    for (i, j, w) in pairs
+        append!(rows, (i, j, i, j)); append!(cols, (i, j, j, i)); append!(values, (w, w, -w, -w))
+    end
+    return sparse(rows, cols, values, n, n)
+end
+
 # Like the native mimetic assembly, use the cell's PLIC vote to orient
 # each wall trace. Its geometry participates even though its flux is zero.
 function wall_traces(field)
@@ -280,15 +317,21 @@ end
 
 # G = N'R includes all prescribed normals. For defective or singular
 # moments use R = N and the orthogonal normal projection P = N G⁺ N'.
-# The resulting block is P + (I-P)/2, also for oblique solid edges.
-function gram!(B, block, R, sides, m, segments, consistent)
+# The resulting block is P + (I-P)/2, also for oblique solid edges. With the
+# wet `lengths` L of the sides use R = L N instead and the block R G⁺ R' +
+# (L - R G⁺ R')/2: a side of vanishing length then has vanishing inertia. This
+# is also the block of a cell whose apertures do not match its moments, seen
+# from Q = G⁻¹R': the weights of its faces add up to one, and for a straight
+# interface their magnitudes to two at most, but beyond without bound.
+function gram!(B, block, R, sides, m, segments, consistent, lengths = nothing)
     for fit in (false, true)
         !fit && !consistent && continue
         fill!(B, 0)
         for i in 1:m
             x, y = segments[sides[i]].normal
             if fit
-                R[i, 1], R[i, 2] = x, y
+                l = isnothing(lengths) ? 1.0 : lengths[i]
+                R[i, 1], R[i, 2] = l * x, l * y
             end
             for d in 1:2
                 B[1, d] += x * R[i, d]
@@ -301,7 +344,7 @@ function gram!(B, block, R, sides, m, segments, consistent)
             continue
         end
         B[1, 2] = B[2, 1] = b
-        if λ1 > 1.0e-10
+        if λ1 > 1.0e-10 * (isnothing(lengths) ? 1.0 : λ2)
             Δ = a * d - b^2
             xx, xy, yy = d / Δ, -b / Δ, a / Δ
         elseif iszero(b)
@@ -309,11 +352,20 @@ function gram!(B, block, R, sides, m, segments, consistent)
         else
             xx, xy, yy = co^2 / λ2, co * si / λ2, si^2 / λ2
         end
+        if !fit && !isnothing(lengths)
+            wx = wy = 0.0
+            for i in 1:m
+                wx += abs(xx * R[i, 1] + xy * R[i, 2])
+                wy += abs(xy * R[i, 1] + yy * R[i, 2])
+            end
+            max(wx, wy) > 3 && continue
+        end
         if fit
             for i in 1:m, j in i:m
                 x, y = R[i, 1], R[i, 2]
                 P = (xx * x + xy * y) * R[j, 1] + (xy * x + yy * y) * R[j, 2]
-                block[i, j] = block[j, i] = ((i == j) + P) / 2
+                l = isnothing(lengths) ? 1.0 : lengths[i]
+                block[i, j] = block[j, i] = ((i == j) * l + P) / 2
             end
         end
         return xx, xy, yy, fit
@@ -326,7 +378,7 @@ until identification by the caller. G and V are physical areas; Q maps face
 values to cell/phase/component order, with component varying fastest."""
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
-        topology = nothing, scratch = nothing, previous = nothing, work = nothing
+        topology = nothing, scratch = nothing, previous = nothing, work = nothing, tied = true
     )
     s = face_geometry(field, density; adaptive = true, topology, scratch, previous, work)
     bulk = isnothing(work) ? nothing : work.bulk
@@ -410,7 +462,7 @@ function assemble(
             offset = (p - 1) * n
             row = 4(c - 1) + 2(p - 1)
             B = view(G, :, :, p, c)
-            xx, xy, yy, fit = gram!(B, block, R, sides, m, segments, ok)
+            xx, xy, yy, fit = gram!(B, block, R, sides, m, segments, ok, tied ? nothing : lengths)
             fitted_cell |= fit && m > 0
             B .*= h²
             for i in 1:m
@@ -443,7 +495,7 @@ function assemble(
         end
         fitted += fitted_cell
     end
-    ties!(add!, mesh, topology, apertures, density)
+    tied && ties!(add!, mesh, topology, apertures, density)
     M = assemble_csc!(scratch, mi, mj, mv, 2n, 2n)
     Q = dropzeros!(assemble_csc!(scratch, qi, qj, qv, 4nc, 2n))
     face_volume = isnothing(s.solid) ? mesh.face_dual_volumes : s.solid.face_volume

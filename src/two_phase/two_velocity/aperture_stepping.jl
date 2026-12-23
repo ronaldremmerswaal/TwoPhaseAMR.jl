@@ -12,7 +12,7 @@ end
 # Analytic initial data may not satisfy the discrete continuity constraints.
 # Project before *both* the CFL and the first sweep. A CFL query alone must
 # not update the public velocity or the retained internal moments.
-function _aperture_prepare!(velocity, state, op)
+function _aperture_prepare!(velocity, state, op, model)
     w = state.projection_workspace
     u = _aperture_gather!(w.values, op, velocity)
     n = length(op.s.mesh.faces)
@@ -23,9 +23,63 @@ function _aperture_prepare!(velocity, state, op)
     end
     w.start = u
     _aperture_carrier!(w.carrier, op, u)
+    if model.interphase_drag isa ShearLayer
+        shear_layers!(w.layer, op.s, model.interface, u, model.density, model.dynamic_viscosity)
+        rate = _split_sliding!(w.sliding, w.layer, w.circulation, op, model.interface, u)
+        # The sweep velocities are not bounded by those of the phases: the time step has to be.
+        return w.carrier, max(rate, 0.5 / stable_timestep(w.sliding.sweep, state.advection; cfl = 0.5))
+    end
     rate = isnothing(w.circulation) ? 0.0 :
         _subtract_slip_curl!(w.circulation, w.carrier, op, state.projection_solver.interface, u)
     return w.carrier, rate
+end
+
+# Split the flow of each phase into what slides along the interface, the layers and the
+# circulation of the slip that they leave, and what the sweeps carry. Returns the largest
+# rate of the circulation.
+function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, u)
+    (; phases, sweep, slide, interface, rest) = sliding
+    (; apertures, topology) = op.s
+    n = length(interface)
+    layer_flow!(slide, layer, op.s)
+    copyto!(rest, u)
+    fill!(interface, 0.0)
+    for p in 1:2, f in 1:n
+        i = f + (p - 1) * n
+        velocity = phases[p].interior[f]
+        if apertures[i] > 0
+            excess = slide[p][f] / (apertures[i] * topology.area[f])
+            velocity -= excess
+            rest[i] -= excess
+            interface[f] += apertures[i] * velocity
+        end
+        sweep[p].interior[f] = velocity
+    end
+    _take_from_upstream!(slide, phases, op.s, field)
+    rate = _subtract_slip_curl!(circulation, sweep, op, field, rest)
+    for p in 1:2
+        slide[p] .+= circulation.z[p]
+    end
+    return rate
+end
+
+# The phases take what their upstream cell has on their part of the face, as in the sweeps.
+# The two cells of a face need not agree on its wet parts, and the capillary force does the
+# work of these volumes (`_mimetic_booked_carriers`): with the mean of the two cells the
+# interface would gain energy, and corrugations of a flat interface would grow.
+function _take_from_upstream!(slide, phases, s, field)
+    n = length(s.mesh.faces)
+    for (f, face) in pairs(s.mesh.faces)
+        al, ag = s.apertures[f], s.apertures[n + f]
+        al > 0 && ag > 0 || continue
+        flow = slide[1][f], slide[2][f]
+        donor(p) = phases[p].interior[f] >= 0 ? face.minus : face.plus
+        liquid = flow[1] / al * _mimetic_carried_liquid(field, face, f, donor(1), true, al) +
+            flow[2] / ag * _mimetic_carried_liquid(field, face, f, donor(2), false, ag)
+        slide[1][f] = liquid
+        slide[2][f] = flow[1] + flow[2] - liquid
+    end
+    return slide
 end
 
 function _timestep_bound(
@@ -33,7 +87,7 @@ function _timestep_bound(
         model::TwoPhaseModel{T, M, F, P}; cfl = 0.45,
     ) where {T, M, F <: AbstractSurfaceTensionMethod, P <: AbstractApertureProjection}
     state = _two_velocity_flow_workspace!(workspace.two_phase, model)
-    carrier, rate = _aperture_prepare!(velocity, state, _aperture_operator!(state))
+    carrier, rate = _aperture_prepare!(velocity, state, _aperture_operator!(state), model)
     bound = _two_phase_timestep_bound(carrier, solver, state.advection, model, cfl)
     return iszero(rate) ? bound : min(bound, cfl / rate)
 end
@@ -47,7 +101,9 @@ end
         nonzeros(M)[first(old)] == nonzeros(N)[first(new)]
 end
 
-function _aperture_transport(old, new, wy, u, work = nothing, limit = 500)
+# `layer` adds the momentum of shear layers to the right hand side; their inertia has no
+# ties, and the slaving of the slivers merges the copies of a normal.
+function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer = nothing)
     before, after = old.metric, new.metric
     flux = (wy.liquid_flux, wy.gas_flux)
     # Identifying normals is not the disappearance of a phase. Keep both
@@ -78,6 +134,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500)
         end
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
         A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs)
+        isnothing(layer) || layer(rhs, work.columns)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
         reduced = resize!(work.rhs, length(slots))
@@ -87,22 +144,28 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500)
         end
         if !isempty(slots)
             factor = isempty(band) ? nothing : lu(WetGeometry.restrict(A, band))
-            x, _ = _wet_krylov!(work, A, reduced, _WetBlock(work, A, band, factor), false, limit)
+            # Without the stock ties a part can weigh next to nothing. Its velocity
+            # is decided afterwards, by its partner: the rounding error of the
+            # momentum of a full cell is small enough.
+            nf, speed = length(new.s.mesh.faces), norm(u, Inf)
+            negligible = isnothing(layer) ? nothing :
+                [new.s.density[cld(j, nf)] * new.s.topology.area[mod1(j, nf)]^2 * speed for j in slots]
+            x, _ = _wet_krylov!(work, A, reduced, _WetBlock(work, A, band, factor), false, limit, negligible)
             for (i, j) in pairs(slots)
                 v[j] = x[i]
             end
         end
     end
-    if !isempty(new.shared)
+    if !isempty(new.shared) && isnothing(layer)
         mul!(v, new.lift, _aperture_inverse(work, new, new.lift' * (after.M * v)))
     end
     return v
 end
 
-# Each phase circulation sums to zero over the whole boundary of every
-# cell, not over a single split sweep. Restore it only after BOTH sweeps.
-# This changes transported momentum, not the new phase masses.
-function _restore_slip_curl!(wy, z, dt)
+# Volumes `dt z[p]` of the phases that the sweeps did not carry. A phase circulation sums
+# to zero over the whole boundary of every cell, not over a single split sweep: restore it
+# only after BOTH sweeps. It changes the transported momentum, not the new phase masses.
+function _add_phase_volumes!(wy, z, dt)
     for i in eachindex(wy.open_flux)
         l = dt * z[1][i]
         g = dt * z[2][i]
@@ -123,22 +186,66 @@ function _aperture_step!(
     w = state.projection_workspace
     geometry_prepared || _check_transport_timestep(velocity, typeof(dt), solver, workspace, dt, model)
     old = w.op
-    circulation = w.circulation
+    layered = model.interphase_drag isa ShearLayer
+    circulation = layered ? nothing : w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
+    order = phase.forward ? (1, 2) : (2, 1)
+    if layered
+        layer_shifts!(w.layer, old.s, w.sliding.interface, dt)
+        layer_confidence!(w.layer, 2length(old.s.mesh.faces))
+    end
     _advect_transport_substep!(
-        model.interface, w.carrier, dt, state.advection;
-        scalars = model.scalars, sweep_order = phase.forward ? (1, 2) : (2, 1)
+        model.interface, layered ? w.sliding : w.carrier, dt, state.advection;
+        scalars = model.scalars, sweep_order = order
     )
-    isnothing(circulation) || _restore_slip_curl!(state.advection, circulation.z, dt)
+    isnothing(circulation) || _add_phase_volumes!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward
     op = _aperture_operator!(state)
-    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit)
+    flux = (state.advection.liquid_flux, state.advection.gas_flux)
+    layer = layered ? (rhs, columns) -> _add_layer_momentum!(rhs, w.layer, old, op, columns, flux, model.density, dt) : nothing
+    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit; layer)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
         _body_force_substep!(state.convected, dt, time + dt / 2, force)
         _aperture_gather!(v, op, state.convected)
     end
-    _aperture_sources!(v, op, model, phase, dt, workspace.unresolved_curvature_faces, w.solvers, cycle_limit)
+    unresolved = workspace.unresolved_curvature_faces
+    layered ? _shear_layer_sources!(v, op, model, phase, dt, unresolved, w, cycle_limit) :
+        _aperture_sources!(v, op, model, phase, dt, unresolved, w.solvers, cycle_limit)
     enforce_no_permeation!(velocity)
     return _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, dt, tolerance, cycle_limit)
+end
+
+# What the layers add to the central transport of momentum from `old` to `new`.
+function _add_layer_momentum!(rhs, layer, old, new, columns, flux, density, dt)
+    impulse = shear_layer_impulse!(layer, old.s, flux, density, dt, columns.mid_t, old.metric.M, new.metric.M)
+    # the map with the cells that a flux only passes through, as the transport has it
+    mul!(rhs, columns.mid_t, impulse, 1.0, 1.0)
+    return layer_stabilisation!(rhs, layer, old.s, old.metric, new.metric, new.s.Q)
+end
+
+# Stress of the layers of the new interface, then the forces. Transport and stress
+# leave the velocity of a sliver to its partner.
+function _shear_layer_sources!(v, op, model, phase, dt, unresolved, w, limit)
+    unresolved[] = 0
+    shear_layers!(w.layer, op.s, model.interface, v, model.density, model.dynamic_viscosity)
+    _slave_slivers!(v, op, w.layer, w.solvers)
+    _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, limit)
+    _slave_slivers!(v, op, w.layer, w.solvers)
+    return _aperture_forces!(v, op, model, dt, unresolved, w.solvers)
+end
+
+# Give the momentum of `v` to the independent unknowns: one velocity for the two
+# copies of a normal on a grid-line interface, and slivers that differ from their
+# partner like the fitted layer. A sliver has too little mass and too few data for
+# a velocity of its own.
+function _slave_slivers!(v, op, layer, solvers)
+    isempty(op.slivers) && isempty(op.shared) && return v
+    difference = layer_differences!(Float64[], layer, op.s, op.slivers)
+    momentum = op.metric.M * v
+    for (k, (i, j, w)) in pairs(op.slivers)
+        momentum[i] += w * difference[k]
+        momentum[j] -= w * difference[k]
+    end
+    return mul!(v, op.lift, _aperture_inverse(solvers, op, op.lift' * momentum))
 end

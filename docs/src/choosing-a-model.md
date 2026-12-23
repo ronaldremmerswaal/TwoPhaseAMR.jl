@@ -98,6 +98,20 @@ couples the whole component, and `interphase_drag=nothing` keeps free slip
 between the phases.
 See [Interphase drag](assets/techref/TwoPhaseAMR-techref.pdf#nameddest=eq:viscosity:drag).
 
+### Unresolved shear layers
+
+A shear layer thinner than a few cells is not contained in the phase averages of
+the cut cells: neither its momentum flux, nor the velocity of the fluid that
+crosses a face inside it, nor its traction. With
+`TwoVelocityModel(FluxMimeticProjection(), ShearLayer())` every interface segment
+carries a layer with error-function profiles that is fitted to the phase
+velocities around it in every step and supplies these terms, see
+[`ShearLayer`](@ref). Use it for viscous Kelvin–Helmholtz waves and other flows
+whose interfacial layers are between about a tenth of a cell and a few cells
+thick. Where the velocity near the interface does not look like such a layer, the
+correction fades out. It needs two viscous phases, supports refinement but no
+embedded solids, and costs about twice as much per step as Flux MM without it.
+
 ### Experimental aperture methods
 
 `TwoVelocityModel(pressure_projection=FluxMimeticProjection())` uses
@@ -143,7 +157,7 @@ the technical reference, section
 | surface-tension force | `CGFM()`, `CSF()` | CGFM | either two-phase velocity model |
 | curvature estimate | `:lhf`, `:integrated_arc` | `:lhf` | either two-phase velocity model |
 | pressure projection | `CMDGFMProjection()`, `MimeticProjection()`, `FluxMimeticProjection()`, `GeometricMimeticProjection()` | CMDGFM | two velocity only |
-| interphase drag | `InterphaseDrag()`, `InterphaseDrag(component=:full)`, `nothing` | `InterphaseDrag()` | two velocity only |
+| interface shear closure | `InterphaseDrag()`, `InterphaseDrag(component=:full)`, `ShearLayer()`, `nothing` | `InterphaseDrag()` | two velocity only |
 
 Surface tension is configured by [`SurfaceTension`](@ref), while the
 projection is a field of [`TwoVelocityModel`](@ref). This ownership makes

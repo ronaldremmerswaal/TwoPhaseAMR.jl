@@ -61,7 +61,7 @@ export AbstractEmbeddedViscousClosure, WallDistanceClosure, LSStagClosure
 export LinearSolverOptions, MultigridOptions
 export AdvectionOptions, NavierStokesOptions, Adaptivity
 export SinglePhase, TwoPhase, SurfaceTension
-export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag
+export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag, ShearLayer
 export NavierStokesSystem
 export NavierStokesWorkspace, step!, simulate!
 export FlowSimulation
@@ -236,6 +236,8 @@ include("two_phase/model.jl")
 include("two_phase/two_velocity/flow_workspace.jl")
 include("two_phase/two_velocity/aperture_circulation.jl")
 include("two_phase/two_velocity/aperture_scalars.jl")
+include("two_phase/two_velocity/shear_layer_stress.jl")
+include("two_phase/two_velocity/shear_layer.jl")
 include("two_phase/two_velocity/aperture_solvers.jl")
 include("two_phase/two_velocity/aperture_workspace.jl")
 # simulation

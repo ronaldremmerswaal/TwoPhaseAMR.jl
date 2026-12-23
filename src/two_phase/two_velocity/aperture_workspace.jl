@@ -16,6 +16,9 @@ mutable struct ApertureWorkspace{T, M}
     revision::UInt
     values::Vector{T}
     start::Vector{T}
+    layer::ShearLayerWorkspace
+    sliding::Union{Nothing, SlidingPhases{T, M}}    # with ShearLayer
+    tied::Bool                  # stock sliver inertia (false with ShearLayer)
 end
 
 """Diagnostics of a flux or geometric mimetic projection. `virtual_cells`
@@ -64,8 +67,18 @@ function _two_velocity_projection_workspace(s::ApertureSolver{T}) where {T}
     return ApertureWorkspace{T, typeof(m)}(
         ntuple(_ -> FaceVelocity(m, T), 2),
         circulation, isnothing(circulation) ? nothing : _WetSolvers(s), nothing, nothing,
-        isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[]
+        isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[],
+        ShearLayerWorkspace(), nothing, true
     )
+end
+
+function _two_velocity_projection_workspace(s::ApertureSolver, model)
+    w = _two_velocity_projection_workspace(s)
+    if model.interphase_drag isa ShearLayer
+        w.sliding = SlidingPhases(w.carrier, s.interface.mesh)
+        w.tied = false
+    end
+    return w
 end
 
 const _ApertureState = TwoVelocityFlowWorkspace{<:Any, <:Any, <:Any, <:Any, <:ApertureSolver}
@@ -103,8 +116,11 @@ function _aperture_operator!(s::ApertureSolver, w::ApertureWorkspace)
             # and work replay still read both ends of this time slab.
             op = WetProjection.assemble(
                 field; density = s.density, topology = pressure.topology,
-                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly
+                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly, tied = w.tied,
+                confidence = w.layer.confidence
             )
+            # It belongs to the step that has set it, and to its mesh.
+            empty!(w.layer.confidence)
             _wet_pressure_setup!(s, pressure, op, scratch)
             w.spare, w.op = w.op, op
         end
@@ -159,7 +175,7 @@ end
 function _aperture_solve!(velocity, pressure, s, w, op, predictor, dt, tolerance, limit)
     result = _aperture_project(w.solvers, op, predictor, dt, tolerance, limit)
     _copy_projection_cell_solution!(pressure, enumerate(result.p ./ dt))
-    M = op.metric.M
+    M = op.inertia
     before = M * predictor
     energy = dot(predictor, before)
     change = result.u - predictor
