@@ -1,17 +1,23 @@
 """
     AdvectionOptions(; scheme=LaxWendroff(),
-                     amr_interface_scheme=default_amr_interface_scheme(scheme))
+                     amr_interface_scheme=default_amr_interface_scheme(scheme),
+                     phase_interface_scheme=CTU())
 
 Staggered momentum-advection choices for a Navier--Stokes system.
+`phase_interface_scheme` selects the two-phase interface transport:
+[`CTU()`](@ref) (first order, default) or [`CTU2()`](@ref) (linear
+reconstruction near the interface).
 """
 struct AdvectionOptions{
         S <: AbstractStaggeredAdvectionScheme,
         A <: AbstractStaggeredAdvectionScheme,
+        P,
     }
     scheme::S
     amr_interface_scheme::A
+    phase_interface_scheme::P
 
-    function AdvectionOptions(scheme, amr_interface_scheme)
+    function AdvectionOptions(scheme, amr_interface_scheme, phase_interface_scheme)
         scheme isa AbstractStaggeredAdvectionScheme || throw(
             ArgumentError("scheme must be a staggered-advection scheme"),
         )
@@ -20,18 +26,28 @@ struct AdvectionOptions{
                 "amr_interface_scheme must be a staggered-advection scheme",
             ),
         )
+        phase_interface_scheme isa Union{CTU, CTU2} || throw(
+            ArgumentError(
+                "phase_interface_scheme must be CTU() or CTU2()",
+            ),
+        )
         _validate_amr_interface_scheme(scheme, amr_interface_scheme)
-        return new{typeof(scheme), typeof(amr_interface_scheme)}(
-            scheme, amr_interface_scheme,
+        return new{typeof(scheme), typeof(amr_interface_scheme), typeof(phase_interface_scheme)}(
+            scheme, amr_interface_scheme, phase_interface_scheme,
         )
     end
+end
+
+function AdvectionOptions(scheme, amr_interface_scheme)
+    return AdvectionOptions(scheme, amr_interface_scheme, CTU())
 end
 
 function AdvectionOptions(;
         scheme = LaxWendroff(),
         amr_interface_scheme = default_amr_interface_scheme(scheme),
+        phase_interface_scheme = CTU(),
     )
-    return AdvectionOptions(scheme, amr_interface_scheme)
+    return AdvectionOptions(scheme, amr_interface_scheme, phase_interface_scheme)
 end
 
 """

@@ -13,6 +13,17 @@ subface ordering there.
 Cell-scalar source and increment buffers grow on demand and are reused across
 steps and resized when the workspace is retargeted after mesh adaptation.
 """
+mutable struct CTU2PhaseWorkspace{T}
+    cell_centroids::Vector{NTuple{2, T}}
+    cell_fractions::Vector{T}
+    piece_centroids::Vector{NTuple{2, T}}
+end
+
+mutable struct CTU2SweepWorkspace{T}
+    liquid::CTU2PhaseWorkspace{T}
+    gas::CTU2PhaseWorkspace{T}
+end
+
 mutable struct WYAdvectionWorkspace{T, M <: BlockTreeMesh, F}
     # Reference identity avoids boxing this large, concretely typed workspace
     # when an AMR-retargetable parent stores it behind a partial type.
@@ -51,6 +62,8 @@ mutable struct WYAdvectionWorkspace{T, M <: BlockTreeMesh, F}
     const column_rates::Vector{T}
     const ctu_threshold::T
     const diagnostics::PhaseFluxDiagnostics{T}
+    # Lazily allocated CTU2 sweep scratch; `nothing` for the default CTU().
+    ctu2::Union{Nothing, CTU2SweepWorkspace{T}}
 end
 function WYAdvectionWorkspace(
         field::InterfaceField{T, M};
@@ -81,6 +94,7 @@ function WYAdvectionWorkspace(
         zeros(Int32, nblocks(mesh) * mesh.block_size[2]), Int[], T[], T[],
         threshold,
         PhaseFluxDiagnostics(T),
+        nothing,
     )
 end
 
@@ -141,6 +155,8 @@ function _reconfigure_wy_workspace!(
         resize!(flux, length(field.mesh.faces))
         fill!(flux, zero(T))
     end
+    workspace.ctu2 === nothing ||
+        _reconfigure_ctu2_sweep!(workspace.ctu2, field.mesh)
     if !isnothing(field.geometry)
         resize!(workspace.liquid_subface_lower, length(field.mesh.faces))
         fill!(workspace.liquid_subface_lower, false)

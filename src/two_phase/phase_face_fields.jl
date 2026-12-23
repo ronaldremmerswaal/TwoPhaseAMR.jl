@@ -112,7 +112,7 @@ through the `staggered_scalars` keyword of geometric `advect!`. Conservative
 phase-weighted products are formed only inside the update. Dual phase fluxes
 are the algebraic interpolant of the centred WY volume fluxes.
 """
-struct PhaseFaceAdvectionScratch{T}
+mutable struct PhaseFaceAdvectionScratch{T}
     source_liquid::Vector{T}
     source_gas::Vector{T}
     liquid_fraction::Vector{T}
@@ -121,12 +121,14 @@ struct PhaseFaceAdvectionScratch{T}
     increment::Vector{T}
     rates::Vector{T}
     limiter::PhaseDrainLimiter{T}
+    reconstruction::Union{Nothing, PhaseReconstructionWorkspace{T}}
 end
 
 function PhaseFaceAdvectionScratch(::Type{T}, count, workspace) where {T}
     return PhaseFaceAdvectionScratch(
         ntuple(_ -> zeros(T, count), 7)...,
         PhaseDrainLimiter(T, count, workspace),
+        nothing,
     )
 end
 
@@ -164,7 +166,7 @@ end
 All arrays contain velocity, phase fraction, or a velocity increment. Momentum
 is formed only in local expressions and is never a persistent field.
 """
-struct MomentumComponentWorkspace{Axis, T, M <: BlockTreeMesh, W}
+mutable struct MomentumComponentWorkspace{Axis, T, M <: BlockTreeMesh, W}
     value::FaceField{Axis, T, M}
     source::FaceField{Axis, T, M}
     fraction::FaceField{Axis, T, M}
@@ -179,6 +181,7 @@ struct MomentumComponentWorkspace{Axis, T, M <: BlockTreeMesh, W}
     rates::Vector{T}
     liquid_limiter::PhaseDrainLimiter{T}
     gas_limiter::PhaseDrainLimiter{T}
+    reconstruction::Union{Nothing, PhaseReconstructionWorkspace{T}}
 end
 
 @inline function _pack_phase_faces!(destination, source::FaceField)

@@ -14,7 +14,7 @@ using LinearAlgebra: ColumnNorm, Diagonal, I, Symmetric, diag, dot, isposdef,
     cholesky, eigen, lu, norm, nullspace, qr, qr!, rank, tr, svdvals
 using SparseArrays: SparseMatrixCSC, dropzeros!, nonzeros, nzrange, rowvals,
     sparse, spdiagm, spzeros
-using StaticArrays: SVector
+using StaticArrays: SVector, MVector
 
 const _SupportedReal = Union{Float32, Float64}
 
@@ -60,6 +60,7 @@ export AbstractViscosityAveraging, HarmonicViscosityAveraging, GeometricViscosit
 export AbstractEmbeddedViscousClosure, WallDistanceClosure, LSStagClosure
 export LinearSolverOptions, MultigridOptions
 export AdvectionOptions, NavierStokesOptions, Adaptivity
+export CTU, CTU2
 export SinglePhase, TwoPhase, SurfaceTension
 export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag
 export NavierStokesSystem
@@ -183,6 +184,7 @@ include("mesh/adaptivity/geometry_criteria.jl")
 include("vof/scalars.jl")
 include("vof/transport_methods.jl")
 include("vof/workspace.jl")
+include("two_phase/phase_reconstruction.jl")
 include("vof/fluxes.jl")
 include("vof/scalar_transfer.jl")
 # two_phase

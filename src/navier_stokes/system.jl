@@ -6,6 +6,7 @@
     NavierStokesSystem(mesh; density, dynamic_viscosity,
         boundary=NoSlip(), scheme=LaxWendroff(),
         amr_interface_scheme=default_amr_interface_scheme(scheme),
+        phase_interface_scheme=CTU(),
         multigrid=MultigridOptions(),
         pressure_krylov=nothing,
         diffusion_krylov=nothing,
@@ -137,6 +138,7 @@ function NavierStokesSystem(
         mesh::M; density, dynamic_viscosity,
         boundary = NoSlip(), scheme = LaxWendroff(),
         amr_interface_scheme = default_amr_interface_scheme(scheme),
+        phase_interface_scheme = CTU(),
         multigrid::MultigridOptions = MultigridOptions(),
         coarse_size = multigrid.coarse_size,
         pre_sweeps = multigrid.pre_sweeps, post_sweeps = multigrid.post_sweeps,
@@ -159,7 +161,7 @@ function NavierStokesSystem(
         T = eltype(mesh.origin)
     ) where {M <: BlockTreeMesh}
     options = NavierStokesOptions(
-        advection = AdvectionOptions(; scheme, amr_interface_scheme),
+        advection = AdvectionOptions(; scheme, amr_interface_scheme, phase_interface_scheme),
         pressure = LinearSolverOptions(
             krylov = pressure_krylov, krylov_options = pressure_krylov_options,
             preconditioner = pressure_preconditioner,

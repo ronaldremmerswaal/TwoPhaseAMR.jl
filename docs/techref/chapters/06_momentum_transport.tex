@@ -874,6 +874,59 @@ hanging side the cell-wise bound does not reach the code's factorization and
 the coefficient of~\cref{eq:momentum:own-coefficient} can be negative; the
 transport limits the outflow there (\cref{dev:momentum:ctu-hanging}).
 
+\subsection{Second-order interface transport (CTU2)}\label{sec:momentum:ctu2}
+
+The default `CTU()` flux~\cref{eq:momentum:ctu} is first order near the
+interface because every partial phase volume carries the constant value of
+its donating control volume. Following R. A. Remmerswaal and
+A. E. P. Veldman, in preparation, the optional `CTU2()` scheme replaces that
+value by a linear reconstruction of the intrinsic phase velocity,
+\begin{equation}\label{eq:momentum:ctu2-linear}
+  \phi_h(x)=\phi_f+g_f^\phase\cdot(x-\bar x_f^\phase),\qquad
+  \phi_{\text{piece}}=\phi_f^\phase+g_f^\phase\cdot(X_{i}^\phase-\bar x_f^\phase),
+\end{equation}
+with the piece centroid $X_i^\phase$ obtained directly for each liquid and
+gas part of the swept rectangle
+(\srcsym{src/two_phase/phase_reconstruction.jl}{_rectangle_phase_moments}).
+The staggered control volume of a dual face is the union of two half cells
+shifted towards the face; in face-centred coordinates its centroid is the
+weighted mean of the two cell phase centroids relative to their cell centres
+(\srcsym{src/two_phase/phase_reconstruction.jl}{_fill_phase_samples!}).
+The slope $g_f^\phase$ minimises
+\begin{equation}\label{eq:momentum:ctu2-slope}
+  \sum_b \frac{\alpha_b^\phase}{|d_b|^2}
+  \left(\phi_b-\phi_f-g_f^\phase\cdot d_b\right)^2 ,
+  \qquad d_b=\bar x_b^\phase-\bar x_f^\phase ,
+\end{equation}
+over the vertex neighbours containing the phase; one common slope routine is
+used for both velocity models, with the one-velocity anchor at the mass
+centre and with the degenerate rank-one projection of the paper when the
+stencil is ill conditioned ($\tau=2\cdot10^{-3}$,
+\srcsym{src/two_phase/phase_reconstruction.jl}{_fit_phase_slopes!}).
+In the one-velocity model the common velocity is reconstructed about the
+mass centre $\hat x_f$ and the mass-weighted correction
+$\hat q_f=q_f-\sum_\phase\rho_\phase V_f\alpha_f^\phase
+g_f^\phase\cdot(\bar x_f^\phase-\hat x_f)/M_f$ is applied before the
+fluxes are formed. Before transport, a guard scales each slope so that
+\begin{equation}\label{eq:momentum:ctu2-guard}
+  |g_f^\phase\cdot m_f|
+  \le\bigl(\max(R_f,0)+128\varepsilon\,V_f\alpha_f^\phase\bigr)
+  \max_{x\in B_f}|g_f^\phase\cdot(x-\bar x_f^\phase)| ,
+\end{equation}
+where $R_f=V_f\alpha_f^\phase-O_f$ is the phase left behind, $m_f$ is the
+outward first moment of the pieces, $B_f$ is the staggered control-volume
+box, and the maximum is over its corners;
+(\srcsym{src/two_phase/phase_reconstruction.jl}{_guard_phase_slopes!}).
+The linear flux acts on a dual face whenever one of its four old/new
+fractions is below $1-64\varepsilon$, or when the drain limiter acts, or when
+a three-point bulk scheme reads an upstream volume that is not full before or
+after the sweep. The bulk, dilation and drain terms are unchanged; a constant
+velocity is preserved and a linear velocity is reproduced. The test
+`test/two_phase/ctu2.jl` checks linear fields, boundedness and tiny fractions,
+constants and momentum conservation on periodic, AMR, walled and solid meshes,
+vortex convergence and short adaptive simulations
+(\testsym{test/two_phase/ctu2.jl}{CTU2 linear fields, swept fractions and bulk upstream faces}).
+
 \emph{Boundaries and solids.} In a bounded domain and with a solid the phase
 schedule~\cref{eq:momentum:volumes} includes the boundary unknowns (whose
 primal volumes are zero, \cref{sec:vof:cfl}), so the identity holds there

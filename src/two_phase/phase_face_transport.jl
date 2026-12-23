@@ -180,6 +180,20 @@ function PhaseFaceScalar{Axis}(interface::InterfaceField{T, M}; liquid = 1, gas 
     )
 end
 
+function _ensure_phase_reconstruction!(q::PhaseFaceScalar{Axis, T}) where {Axis, T}
+    recon = q.scratch.reconstruction
+    if recon === nothing
+        recon = PhaseReconstructionWorkspace{T}()
+        _reconfigure_phase_reconstruction!(
+            recon, Val(Axis), q.interface.mesh, q.workspace.schedule,
+            q.interface.geometry, length(q.liquid.interior),
+            length(q.liquid.interior) + length(q.liquid.boundary),
+        )
+        q.scratch.reconstruction = recon
+    end
+    return recon
+end
+
 @inline _phase_dual_flux(face, schedule::UniformDualAdvectionSchedule, flux, mesh) =
     (
     flux[face.flux_a] / mesh.faces[face.flux_a].area +
@@ -386,10 +400,77 @@ end
     )
 end
 
+@inline function _linear_phase_state(
+        states::LinearPhaseStates{T}, donor::Int, flux_index::Int,
+    ) where {T}
+    piece_x, piece_y = @inbounds states.piece_centroids[flux_index]
+    anchor_x, anchor_y = @inbounds states.anchors[donor]
+    slope_x, slope_y = @inbounds states.slopes[donor]
+    return @inbounds(states.q0[donor]) +
+        slope_x * (piece_x - anchor_x) + slope_y * (piece_y - anchor_y)
+end
+
+@inline function _linear_phase_transport(
+        face, schedule::UniformDualAdvectionSchedule,
+        flux, mesh, values, states::LinearPhaseStates{T},
+    ) where {T}
+    flux_a, flux_b = face.flux_a, face.flux_b
+    a = face.area * flux[flux_a] / (2 * mesh.faces[flux_a].area)
+    b = face.area * flux[flux_b] / (2 * mesh.faces[flux_b].area)
+    minus, plus = face.minus, face.plus
+    qa = _linear_phase_state(
+        states, a >= zero(T) ? minus : plus, flux_a,
+    )
+    qb = _linear_phase_state(
+        states, b >= zero(T) ? minus : plus, flux_b,
+    )
+    return a + b,
+        a * (values[minus] - qa) + b * (values[minus] - qb),
+        a * (values[plus] - qa) + b * (values[plus] - qb)
+end
+
+@inline function _linear_phase_transport(
+        face, schedule::AMRDualAdvectionSchedule,
+        flux, mesh, values, states::LinearPhaseStates{T},
+    ) where {T}
+    volume = minus_difference = plus_difference = zero(T)
+    minus, plus = face.minus, face.plus
+    for k in face.first_weight:(face.first_weight + face.weight_count - 1)
+        flux_index = schedule.flux_indices[k]
+        partial = schedule.flux_weights[k] * flux[flux_index]
+        volume += partial
+        state = _linear_phase_state(
+            states, partial >= zero(T) ? minus : plus, flux_index,
+        )
+        minus_difference += partial * (values[minus] - state)
+        plus_difference += partial * (values[plus] - state)
+    end
+    return volume, minus_difference, plus_difference
+end
+
+@inline _three_point_upstream_cut(
+        face, selected, volume, old_fraction, new_fraction, liquid, ::Type{T},
+    ) where {T} = false
+@inline function _three_point_upstream_cut(
+        face, selected::AbstractThreePointFluxScheme, volume,
+        old_fraction, new_fraction, liquid::Bool, ::Type{T},
+    ) where {T}
+    stencil = volume >= 0 ? face.minus_stencil : face.plus_stencil
+    upstream = stencil.upstream
+    iszero(upstream) && return false
+    old = @inbounds old_fraction[upstream]
+    new = @inbounds new_fraction[upstream]
+    cutoff = one(T) - T(64) * eps(T)
+    return liquid ?
+        (old < cutoff || new < cutoff) :
+        (old > T(64) * eps(T) || new > T(64) * eps(T))
+end
+
 @inline function _phase_transport(
         face, schedule, flux, mesh, values,
         cm, cp, nm, np, ctu_threshold, scheme,
-        amr_interface_scheme, excess, flush,
+        amr_interface_scheme, excess, flush, ::Nothing,
+        old_fraction, new_fraction, liquid::Bool,
     )
     excess_minus = @inbounds excess[face.minus]
     excess_plus = @inbounds excess[face.plus]
@@ -417,6 +498,33 @@ end
         volume * (values[face.plus] - state)
 end
 
+@inline function _phase_transport(
+        face, schedule, flux, mesh, values,
+        cm, cp, nm, np, ctu_threshold, scheme,
+        amr_interface_scheme, excess, flush,
+        states::LinearPhaseStates{T},
+        old_fraction, new_fraction, liquid::Bool,
+    ) where {T}
+    excess_minus = @inbounds excess[face.minus]
+    excess_plus = @inbounds excess[face.plus]
+    volume = _phase_dual_flux(face, schedule, flux, mesh)
+    selected = _phase_connection_scheme(face, scheme, amr_interface_scheme)
+    if min(cm, cp, nm, np) < one(T) - T(64) * eps(T) ||
+            excess_minus > zero(excess_minus) || excess_plus > zero(excess_plus) ||
+            _three_point_upstream_cut(
+                face, selected, volume, old_fraction, new_fraction, liquid, T,
+            )
+        return _linear_phase_transport(
+            face, schedule, flux, mesh, values, states,
+        )
+    end
+    vm = _phase_dual_volume(schedule, face.minus)
+    vp = _phase_dual_volume(schedule, face.plus)
+    state = _phase_bulk_state(face, schedule, values, volume, vm, vp, selected)
+    return volume, volume * (values[face.minus] - state),
+        volume * (values[face.plus] - state)
+end
+
 function _phase_face_sources(q)
     _phase_face_average!(
         q.fraction, q.interface.conditional_fraction, q.interface.geometry,
@@ -427,19 +535,19 @@ function _phase_face_sources(q)
 end
 function _advect_phase_faces!(
         q, work, axis, sources, ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme = CTU(),
     )
     # Resolve the two-way schedule union once per sweep. The numerical loops
     # below then specialize on the actual concrete workspace and face type.
     return _advect_phase_faces_workspace!(
         q.workspace, q, work, axis, sources, ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme,
     )
 end
 
 function _advect_phase_faces_workspace!(
         workspace::W, q, work, axis, sources, ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme = CTU(),
     ) where {W <: StaggeredAdvectionWorkspace}
     mesh = work.mesh
     _phase_face_average!(
@@ -470,6 +578,13 @@ function _advect_phase_faces_workspace!(
         q.scratch.predicted_liquid, workspace.rates,
     )
 
+    reconstruction = nothing
+    ctu2_sweep = nothing
+    if phase_interface_scheme isa CTU2
+        reconstruction = _ensure_phase_reconstruction!(q)
+        ctu2_sweep = _ctu2_sweep_workspace!(work)
+    end
+
     for (field, flux, source, liquid) in (
             (q.liquid, work.liquid_flux, sources[1], true),
             (q.gas, work.gas_flux, sources[2], false),
@@ -483,27 +598,38 @@ function _advect_phase_faces_workspace!(
             excess, flush, limiter.suspect, workspace, schedule, flux,
             values, liquid_fraction, liquid, axis,
         )
+        states = nothing
+        if phase_interface_scheme isa CTU2
+            phase_reconstruction = liquid ?
+                reconstruction.liquid : reconstruction.gas
+            states = _prepare_phase_reconstruction!(
+                reconstruction, phase_reconstruction, ctu2_sweep, q.interface,
+                schedule, values, excess, flush, liquid_fraction, liquid,
+                flux, workspace, axis,
+            )
+        end
         @_parallel for output in 1:length(values)
-            value = zero(eltype(values))
+            value = zero(T)
             for pointer in workspace.dual_offsets[output]:(
                     workspace.dual_offsets[output + 1] - 1
                 )
                 face_index = @inbounds workspace.dual_faces[pointer]
-                face = schedule.faces[face_index]
+                face = @inbounds schedule.faces[face_index]
                 face.axis == axis || continue
                 m, p = face.minus, face.plus
-                cm = liquid ? liquid_fraction[m] :
+                cm = @inbounds liquid ? liquid_fraction[m] :
                     one(T) - liquid_fraction[m]
-                cp = liquid ? liquid_fraction[p] :
+                cp = @inbounds liquid ? liquid_fraction[p] :
                     one(T) - liquid_fraction[p]
-                nm = liquid ? predicted_liquid[m] :
+                nm = @inbounds liquid ? predicted_liquid[m] :
                     one(T) - predicted_liquid[m]
-                np = liquid ? predicted_liquid[p] :
+                np = @inbounds liquid ? predicted_liquid[p] :
                     one(T) - predicted_liquid[p]
                 _, minus_difference, plus_difference = _phase_transport(
                     face, schedule, flux, mesh, values,
                     cm, cp, nm, np, ctu_threshold,
-                    scheme, amr_interface_scheme, excess, flush,
+                    scheme, amr_interface_scheme, excess, flush, states,
+                    liquid_fraction, predicted_liquid, liquid,
                 )
                 sign = @inbounds workspace.dual_signs[pointer]
                 value += sign * (
@@ -528,8 +654,8 @@ function _advect_phase_faces_workspace!(
         _phase_face_average!(workspace.rates, work.incoming, q.interface.geometry)
         rates = _pack_phase_faces!(q.scratch.rates, workspace.rates)
         @_parallel for i in 1:length(inc)
-            intrinsic = values[i]
-            target = liquid ? predicted_liquid[i] :
+            intrinsic = @inbounds values[i]
+            target = @inbounds liquid ? predicted_liquid[i] :
                 one(T) - predicted_liquid[i]
             if target > q.interface.fraction_floor
                 values[i] = intrinsic +

@@ -37,7 +37,7 @@ function _momentum_component_workspace(
         FaceField{Axis}(mesh, T), FaceField{Axis}(mesh, T), FaceField{Axis}(mesh, T),
         advection, ntuple(_ -> zeros(T, face_count), 6)...,
         PhaseDrainLimiter(T, face_count, advection),
-        PhaseDrainLimiter(T, face_count, advection),
+        PhaseDrainLimiter(T, face_count, advection), nothing,
     )
 end
 
@@ -86,13 +86,14 @@ function _reconfigure_momentum_component!(
     end
     _resize_drain_limiter!(component.liquid_limiter, face_count, advection)
     _resize_drain_limiter!(component.gas_limiter, face_count, advection)
-    return MomentumComponentWorkspace(
-        component.value, component.source, component.fraction,
-        component.predicted_fraction, component.increment, advection,
-        component.old_fraction, component.new_fraction,
-        component.values, component.sources, component.delta, component.rates,
-        component.liquid_limiter, component.gas_limiter,
-    )
+    component.advection = advection
+    if component.reconstruction !== nothing
+        _reconfigure_phase_reconstruction!(
+            component.reconstruction, Val(Axis), mesh, advection.schedule,
+            interface.geometry, length(component.value.interior), face_count,
+        )
+    end
+    return component
 end
 
 """Rebuild only momentum connectivity and retain all field/vector capacity."""
@@ -137,14 +138,15 @@ _phase_momentum_sources(::MomentumAdvectionWorkspace) = nothing
 function _advect_phase_momentum!(
         workspace::MomentumAdvectionWorkspace, work, field, axis, sources,
         density, scheme, amr_interface_scheme,
+        phase_interface_scheme = CTU(),
     )
     _advect_momentum_component!(
         workspace.x, work, field, axis, density, work.ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme,
     )
     _advect_momentum_component!(
         workspace.y, work, field, axis, density, work.ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme,
     )
     return workspace
 end
@@ -158,11 +160,28 @@ function _finish_phase_momentum!(
 end
 
 
+function _ensure_component_reconstruction!(
+        component::MomentumComponentWorkspace{Axis, T},
+        interface::InterfaceField{T},
+    ) where {Axis, T}
+    recon = component.reconstruction
+    if recon === nothing
+        recon = PhaseReconstructionWorkspace{T}()
+        _reconfigure_phase_reconstruction!(
+            recon, Val(Axis), interface.mesh, component.advection.schedule,
+            interface.geometry, length(component.value.interior),
+            length(component.value.interior) + length(component.value.boundary),
+        )
+        component.reconstruction = recon
+    end
+    return recon
+end
+
 function _advect_momentum_component!(
         component::MomentumComponentWorkspace,
         work::WYAdvectionWorkspace, field::InterfaceField,
         axis, density, ctu_threshold, scheme,
-        amr_interface_scheme
+        amr_interface_scheme, phase_interface_scheme = CTU(),
     )
     q = component.value
     mesh = q.mesh
@@ -186,7 +205,7 @@ function _advect_momentum_component!(
     _phase_face_average!(component.predicted_fraction, work.incoming, field.geometry)
     oldc = _pack_phase_faces!(component.old_fraction, component.fraction)
     newc = _pack_phase_faces!(
-        component.new_fraction, component.predicted_fraction
+        component.new_fraction, component.predicted_fraction,
     )
     values = _pack_phase_faces!(component.values, q)
     sources = _pack_phase_faces!(component.sources, component.source)
@@ -201,30 +220,52 @@ function _advect_momentum_component!(
             component.advection, schedule, flux, values, oldc, liquid, axis,
         )
     end
+    states_liquid = nothing
+    states_gas = nothing
+    if phase_interface_scheme isa CTU2
+        reconstruction = _ensure_component_reconstruction!(component, field)
+        ctu2_sweep = _ctu2_sweep_workspace!(work)
+        states_liquid, states_gas = _prepare_one_velocity_reconstruction!(
+            reconstruction, ctu2_sweep, field, schedule, values, density,
+            component.liquid_limiter.excess,
+            component.liquid_limiter.flush,
+            component.gas_limiter.excess,
+            component.gas_limiter.flush,
+            oldc, work.liquid_flux, work.gas_flux,
+            component.advection, axis,
+        )
+    end
+    dual_offsets = component.advection.dual_offsets
+    dual_faces = component.advection.dual_faces
+    dual_signs = component.advection.dual_signs
+    T = eltype(values)
     @_parallel for output in 1:length(values)
-        value = zero(eltype(delta))
-        for (rho, flux, liquid, limiter) in (
-                (density[1], work.liquid_flux, true, component.liquid_limiter),
-                (density[2], work.gas_flux, false, component.gas_limiter),
+        value = zero(T)
+        for (rho, flux, liquid, limiter, states) in (
+                (density[1], work.liquid_flux, true,
+                    component.liquid_limiter, states_liquid),
+                (density[2], work.gas_flux, false,
+                    component.gas_limiter, states_gas),
             )
-            for pointer in component.advection.dual_offsets[output]:(
-                    component.advection.dual_offsets[output + 1] - 1
+            for pointer in dual_offsets[output]:(
+                    dual_offsets[output + 1] - 1
                 )
-                face_index = @inbounds component.advection.dual_faces[pointer]
-                face = schedule.faces[face_index]
+                face_index = @inbounds dual_faces[pointer]
+                face = @inbounds schedule.faces[face_index]
                 face.axis == axis || continue
                 m, p = face.minus, face.plus
-                cm, cp = liquid ? (oldc[m], oldc[p]) :
-                    (1 - oldc[m], 1 - oldc[p])
-                nm, np = liquid ? (newc[m], newc[p]) :
-                    (1 - newc[m], 1 - newc[p])
+                cm, cp = liquid ? (@inbounds(oldc[m]), @inbounds(oldc[p])) :
+                    (one(T) - @inbounds(oldc[m]), one(T) - @inbounds(oldc[p]))
+                nm, np = liquid ? (@inbounds(newc[m]), @inbounds(newc[p])) :
+                    (one(T) - @inbounds(newc[m]), one(T) - @inbounds(newc[p]))
                 _, minus_difference, plus_difference = _phase_transport(
                     face, schedule, flux, mesh, values,
                     cm, cp, nm, np, ctu_threshold,
                     scheme, amr_interface_scheme,
-                    limiter.excess, limiter.flush,
+                    limiter.excess, limiter.flush, states,
+                    oldc, newc, liquid,
                 )
-                sign = @inbounds component.advection.dual_signs[pointer]
+                sign = @inbounds dual_signs[pointer]
                 value += rho * sign * (
                     sign > 0 ? minus_difference : plus_difference
                 ) / _phase_dual_volume(schedule, output)

@@ -270,7 +270,8 @@ function _advect_wy!(
         check_timestep = true,
         initial_geometry_prepared = false,
         amr_interface_scheme =
-            default_amr_interface_scheme(scheme)
+            default_amr_interface_scheme(scheme),
+        phase_interface_scheme = CTU(),
     ) where {T}
     field === work.interface || throw(
         ArgumentError(
@@ -292,6 +293,8 @@ function _advect_wy!(
     scheme = _canonical_staggered_scheme(scheme)
     amr_interface_scheme = _canonical_staggered_scheme(amr_interface_scheme)
     _validate_amr_interface_scheme(scheme, amr_interface_scheme)
+    phase_interface_scheme =
+        _validate_phase_interface_scheme(phase_interface_scheme)
     for k in eachindex(scalars), j in firstindex(scalars):(k - 1)
         scalars[j].liquid === scalars[k].liquid &&
             throw(ArgumentError("each scalar may only be advanced once"))
@@ -359,7 +362,11 @@ function _advect_wy!(
             fill_halo!(q.liquid)
             fill_halo!(q.gas)
         end
-        _compute_directional_wy_fluxes!(field, velocity, dt, work, axis)
+        phase_interface_scheme isa CTU2 &&
+            _update_ctu2_cell_moments!(work, field)
+        _compute_directional_wy_fluxes!(
+            field, velocity, dt, work, axis, phase_interface_scheme,
+        )
         _parallel_block_columns(mesh) do b, first_j, last_j
             indicator = @inbounds work.indicator.blocks[b]
             outgoing_values = @inbounds work.outgoing.blocks[b]
@@ -534,12 +541,12 @@ function _advect_wy!(
             _advect_phase_faces!(
                 staggered_scalars[k], work, axis, face_sources[k],
                 work.ctu_threshold, scheme,
-                amr_interface_scheme,
+                amr_interface_scheme, phase_interface_scheme,
             )
         end
         isnothing(momentum) || _advect_phase_momentum!(
             momentum_workspace, work, field, axis, momentum_sources,
-            density, scheme, amr_interface_scheme,
+            density, scheme, amr_interface_scheme, phase_interface_scheme,
         )
         _parallel_block_columns(mesh) do b, first_j, last_j
             fraction = @inbounds field.fraction.blocks[b]
@@ -597,4 +604,132 @@ function advect!(
         work::WYAdvectionWorkspace{T}; kwargs...,
     ) where {T}
     return _advect_wy!(field, velocity, dt, work; kwargs...)
+end
+
+@inline function _ctu2_strip_bounds_at(
+        axis, u, distance, tangent_lo::T, tangent_hi::T,
+    ) where {T}
+    normal_lo, normal_hi = u >= zero(T) ?
+        (T(0.5) - distance, T(0.5)) :
+        (-T(0.5), -T(0.5) + distance)
+    return axis == 1 ?
+        (normal_lo, normal_hi, tangent_lo, tangent_hi) :
+        (tangent_lo, tangent_hi, normal_lo, normal_hi)
+end
+
+@inline function _ctu2_strip_bounds(
+        field::InterfaceField{T}, face, donor, u, dt,
+        tangent_lo, tangent_width, target, geometry,
+    ) where {T}
+    tangent_hi = T(tangent_lo) + T(tangent_width)
+    transverse_width = T(tangent_width)
+    if !(transverse_width > zero(T)) || !(target > zero(T))
+        return _ctu2_strip_bounds_at(face.axis, u, zero(T), T(tangent_lo), tangent_hi)
+    end
+    if isnothing(geometry)
+        distance = clamp(target / transverse_width, zero(T), one(T))
+        return _ctu2_strip_bounds_at(face.axis, u, distance, T(tangent_lo), tangent_hi)
+    end
+    solid = geometry.solid
+    solid_fraction = _get(solid.fraction, donor)
+    if solid_fraction <= zero(T)
+        distance = clamp(target / transverse_width, zero(T), one(T))
+        return _ctu2_strip_bounds_at(face.axis, u, distance, T(tangent_lo), tangent_hi)
+    end
+    entire = _ctu2_strip_bounds_at(face.axis, u, one(T), T(tangent_lo), tangent_hi)
+    maximum_area = _open_subcell_area(solid, donor, entire...)
+    tolerance = T(256) * eps(T) * max(one(T), maximum_area)
+    target <= maximum_area + tolerance || error(
+        "phase strip exceeds the donor's open subcell volume",
+    )
+    lo, hi = zero(T), one(T)
+    for _ in 1:54
+        middle = (lo + hi) / 2
+        candidate = _open_subcell_area(
+            solid, donor,
+            _ctu2_strip_bounds_at(face.axis, u, middle, T(tangent_lo), tangent_hi)...,
+        )
+        if candidate < target
+            lo = middle
+        else
+            hi = middle
+        end
+    end
+    return _ctu2_strip_bounds_at(
+        face.axis, u, (lo + hi) / 2, T(tangent_lo), tangent_hi,
+    )
+end
+
+function _compute_directional_wy_fluxes!(
+        field::InterfaceField{T}, velocity::FaceVelocity, dt,
+        work::WYAdvectionWorkspace{T}, axis, ::CTU,
+    ) where {T}
+    return _compute_directional_wy_fluxes!(field, velocity, dt, work, axis)
+end
+
+function _compute_directional_wy_fluxes!(
+        field::InterfaceField{T}, velocity::FaceVelocity, dt,
+        work::WYAdvectionWorkspace{T}, axis, ::CTU2,
+    ) where {T}
+    geometry = field.geometry
+    mesh = field.mesh
+    sweep = _ctu2_sweep_workspace!(work)
+    liquid_sweep = sweep.liquid
+    gas_sweep = sweep.gas
+    nx, ny = mesh.block_size
+    zero_point = (zero(T), zero(T))
+    @_parallel for i in eachindex(mesh.faces)
+        face = mesh.faces[i]
+        face.axis == axis || continue
+        @inbounds begin
+            liquid_sweep.piece_centroids[i] = zero_point
+            gas_sweep.piece_centroids[i] = zero_point
+        end
+        u = velocity.interior[i]
+        if iszero(u)
+            @inbounds begin
+                work.open_flux[i] = zero(T)
+                work.liquid_flux[i] = zero(T)
+                work.gas_flux[i] = zero(T)
+            end
+            continue
+        end
+        donor = u >= 0 ? face.minus : face.plus
+        block = mesh.blocks[donor.block]
+        aperture = isnothing(geometry) ? one(T) : geometry.aperture[i]
+        volume = dt * u * face.area * aperture
+        if iszero(volume)
+            @inbounds begin
+                work.open_flux[i] = zero(T)
+                work.liquid_flux[i] = zero(T)
+                work.gas_flux[i] = zero(T)
+            end
+            continue
+        end
+        target = abs(volume) / block.volume
+        tangent_lo, tangent_hi = _face_local_tangent_interval(mesh, donor, face)
+        bounds = _ctu2_strip_bounds(
+            field, face, donor, u, dt, tangent_lo, tangent_hi - tangent_lo,
+            target, geometry,
+        )
+        liquid_area, liquid_x, liquid_y, gas_area, gas_x, gas_y =
+            _rectangle_phase_moments(field, donor, bounds...)
+        open_area = liquid_area + gas_area
+        if open_area > zero(T)
+            liquid_flux = volume * (liquid_area / open_area)
+            gas_flux = volume * (gas_area / open_area)
+        else
+            liquid_flux = zero(T)
+            gas_flux = zero(T)
+        end
+        dx, dy = block.spacing
+        @inbounds begin
+            work.open_flux[i] = volume
+            work.liquid_flux[i] = liquid_flux
+            work.gas_flux[i] = gas_flux
+            liquid_sweep.piece_centroids[i] = (liquid_x * dx, liquid_y * dy)
+            gas_sweep.piece_centroids[i] = (gas_x * dx, gas_y * dy)
+        end
+    end
+    return work
 end

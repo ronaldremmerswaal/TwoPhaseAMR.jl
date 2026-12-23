@@ -87,3 +87,30 @@ function _validate_amr_interface_scheme(scheme, amr_interface_scheme)
     end
     return amr_interface_scheme
 end
+
+"""
+    CTU
+
+First-order corner-transport-upwind interface scheme for intrinsic phase
+momentum and staggered phase scalars. A partial phase volume carries the
+stored value of the control volume it leaves. This is the default behaviour.
+"""
+struct CTU end
+
+"""
+    CTU2
+
+Second-order interface scheme: every partial phase volume carries a linear
+reconstruction of the start-of-sweep intrinsic values of the donor staggered
+control volume, evaluated at the centroid of the phase piece. The slope is an
+unlimited weighted least-squares fit over the neighbouring control volumes,
+reduced only where needed to keep the fluid left behind inside the
+reconstruction range. It acts only next to a control volume that is not full
+of the phase; elsewhere the bulk scheme is used.
+"""
+struct CTU2 end
+
+@inline _validate_phase_interface_scheme(scheme) =
+    scheme isa Union{CTU, CTU2} ? scheme :
+    throw(ArgumentError("phase_interface_scheme must be CTU() or CTU2()"))
+
