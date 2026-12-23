@@ -121,17 +121,17 @@ volumes contain at least `ctu_threshold` of the phase. The default is
 ``C_{\min}=1/2``.
 
 The staggered transport also accepts `phase_interface_scheme` (also on
-`AdvectionOptions` and `advect!`). `CTU()` is the first-order partial-volume
-upwind scheme above and is the default. `CTU2()` reconstructs a linear
-intrinsic phase velocity in every staggered control volume from a weighted
-least-squares slope over its vertex neighbours and integrates it over each
-partial phase volume that crosses a dual face. It acts only at dual faces
-next to a control volume that is not full of the phase before or after a
-sweep, or where a three-point bulk scheme reads a cut upstream control volume.
-The reconstruction is guarded so that the fluid left behind stays inside the
-reconstruction range; constants and linear fields are reproduced, and no
-velocity grows as a phase fraction tends to zero. `CTU()` remains bitwise
-unchanged.
+`AdvectionOptions` and `advect!`). `CTU()`, the default, is the first-order
+partial-volume upwind scheme above. With `CTU2()` a partial phase volume carries
+the value at its centroid of a linear reconstruction in the control volume that it
+leaves. It acts next to control volumes that are not full of the phase, and where a
+three-point bulk scheme reads such an upstream value. Linear velocity fields are
+then transported exactly past a plane interface, and the new values are bounded
+however little of a phase is left. In films thinner than a cell, where no
+neighbouring cell is full, the slopes are zero, because fitted ones amplify noise.
+For smooth data each phase as a whole converges with second order, the control
+volumes at the interface with an order of 1.1 to 1.4 (`CTU()`: 0.6 to 0.7). The
+interface itself moves in the same way with both schemes.
 
 The requested `scheme` applies to regular staggered dual faces on periodic,
 bounded, and embedded meshes. `amr_interface_scheme` applies at non-regular

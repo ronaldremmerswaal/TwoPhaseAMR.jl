@@ -14,7 +14,7 @@ using LinearAlgebra: ColumnNorm, Diagonal, I, Symmetric, diag, dot, isposdef,
     cholesky, eigen, lu, norm, nullspace, qr, qr!, rank, tr, svdvals
 using SparseArrays: SparseMatrixCSC, dropzeros!, nonzeros, nzrange, rowvals,
     sparse, spdiagm, spzeros
-using StaticArrays: SVector, MVector
+using StaticArrays: SMatrix, SVector
 
 const _SupportedReal = Union{Float32, Float64}
 

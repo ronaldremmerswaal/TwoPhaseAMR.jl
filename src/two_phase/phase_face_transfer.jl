@@ -59,11 +59,5 @@ function _finish_phase_face_transfer!(q::PhaseFaceScalar{Axis, T}) where {Axis, 
     )
     q.workspace = work
     _resize_drain_limiter!(q.scratch.limiter, count, work)
-    if q.scratch.reconstruction !== nothing
-        _reconfigure_phase_reconstruction!(
-            q.scratch.reconstruction, Val(Axis), mesh, work.schedule,
-            q.interface.geometry, length(q.liquid.interior), count,
-        )
-    end
     return q
 end

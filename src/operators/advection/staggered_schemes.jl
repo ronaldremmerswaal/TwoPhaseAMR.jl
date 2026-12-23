@@ -100,13 +100,14 @@ struct CTU end
 """
     CTU2
 
-Second-order interface scheme: every partial phase volume carries a linear
-reconstruction of the start-of-sweep intrinsic values of the donor staggered
-control volume, evaluated at the centroid of the phase piece. The slope is an
-unlimited weighted least-squares fit over the neighbouring control volumes,
-reduced only where needed to keep the fluid left behind inside the
-reconstruction range. It acts only next to a control volume that is not full
-of the phase; elsewhere the bulk scheme is used.
+Second-order interface scheme for intrinsic phase momentum and staggered phase
+scalars. A partial phase volume carries the value at its centroid of a linear
+reconstruction in the control volume it leaves. The slope is a least-squares fit
+to the neighbouring control volumes. It is reduced only where hardly anything of
+the phase stays behind, so that the new value is bounded however little that is,
+and it is zero where no cell of the stencil is filled by the phase (films thinner
+than a cell). The scheme acts next to control volumes that are not full of the
+phase; elsewhere the bulk scheme is used.
 """
 struct CTU2 end
 
