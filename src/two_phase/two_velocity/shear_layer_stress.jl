@@ -128,11 +128,13 @@ struct LayerStress
     value::Vector{Float64}
     stencil::Vector{Tuple{Int, Float64}}
     vectors::NTuple{9, Vector{Float64}}
+    factor::_MimeticLDLT{Float64}   # coupled block of the preconditioner
 end
 LayerStress(nc = 0) = LayerStress(
     _LayerShape[], Tuple{Int, Float64}[], fill(1:0, nc, 2), zeros(nc, 2), zeros(Int, nc, 2),
     _SquareRows(), _SquareRows(), _SquareRows(), Int[], Int[], trues(nc), Float64[], Float64[], Float64[],
-    _LayerView[], Int[], Int[], Float64[], Tuple{Int, Float64}[], ntuple(_ -> Float64[], 9)
+    _LayerView[], Int[], Int[], Float64[], Tuple{Int, Float64}[], ntuple(_ -> Float64[], 9),
+    _MimeticLDLT(Float64)
 )
 
 # ---------------------------------------------------------------- profile
@@ -728,9 +730,10 @@ function _layer_block(A::_LayerViscous)
         v = A.shift * layer.weights[r] * layer.values[k] * layer.values[l]
         add!(index[layer.slots[k]], index[layer.slots[l]], v)
     end
-    block = cholesky(Symmetric(sparse(I, J, V, length(band), length(band))))
+    factor = A.stress.factor
+    isempty(band) || _mimetic_ldlt!(factor, Symmetric(sparse(I, J, V, length(band), length(band))))
     diagonal[band] .= 1.0
-    return _WetBlock(diagonal, band, block, zeros(length(band)), zeros(length(band)))
+    return _WetBlock(diagonal, band, factor, zeros(length(band)), zeros(length(band)))
 end
 
 # Conjugate gradients from zero. The residual is measured in the norm of the
