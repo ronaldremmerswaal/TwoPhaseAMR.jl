@@ -705,7 +705,10 @@ holds the bound on the cut fixture; the supremum over the states the older
 per-cell bound admits reached $3.3$ before that bound was in place
 (\code{proof_review/sec-momentum-cfl/}, \issue{72}). So the selected scheme's
 Lax--Wendroff or limited state stays a convex combination of its two
-neighbours next to a solid as well.
+neighbours next to a solid as well. The Courant
+number~\cref{eq:momentum:phase-courant} of a phase is relative to its content,
+at least $\minfracval$ times the control volume where a bulk state is used,
+hence at most $\wycflval/\minfracval\le1$ with the default threshold.
 
 \begin{implnote}
 \apifun{stable_timestep}\code{(velocity, workspace; cfl=0.9)} for a
@@ -833,18 +836,30 @@ phase momenta by the sum of the phase masses.
 
 \emph{Modified flux interpolant.} The state of phase $\phase$ on the dual
 face $g$ is the bulk state~\cref{eq:momentum:states} of the selected scheme,
-without the compressive term and with $\mathcfl_g=\abs{\dt\dualrate{g}^{\phase}}/\min\stagvol{}$,
-unless an adjacent predicted fraction is small, in which case the flux is
-upwinded term by term:
+without the compressive term and with the Courant number of the phase, the
+part of its content that leaves the upwind control volume,
+\begin{equation}\label{eq:momentum:phase-courant}
+  \mathcfl^{\phase}_g=\min\roundpar{1,\frac{\abs{\dt\dualrate{g}^{\phase}}}
+    {\stagpred{\phase,\splitlevel{j}}{\stencildof{u}{g}}\min(\stagvol{\dminus{g}},\stagvol{\dplus{g}})}}.
+\end{equation}
+The update divides by this content. Relative to the whole control volume the
+Courant number is too small by the fraction $r<1$ of a film along the
+grid, the diffusion of Lax--Wendroff is $\half r\mathcfl^2$ instead of
+$\half\mathcfl^2$, and every long wave along the film grows. Where the
+predicted fraction of a control volume whose value the state reads is small,
+the flux is upwinded term by term:
 \begin{equation}\label{eq:momentum:ctu}
   \dt\dualrate{g}^{\phase}(\fluxinterpstag\avarstag)^{\phase}_g=\begin{cases}
     \displaystyle\sum_{f}\dweight{g}{f}\,\dt\meas{f}\volumeflux^{\phase}_f\;
       \avarstag_{\stencildof{u}{g,f}}, &
       \min\roundpar{\stagpred{\phase,\splitlevel{j}}{\dminus{g}},\stagpred{\phase,\splitlevel{j}}{\dplus{g}}}<\minfracval,\\
-    \dt\dualrate{g}^{\phase}\,(\fluxinterpstag\avarstag)_g, & \text{otherwise},
+    \dt\dualrate{g}^{\phase}\,(\fluxinterpstag\avarstag)_g, & \text{otherwise}.
   \end{cases}
 \end{equation}
-where $\stencildof{u}{g,f}=\dminus{g}$ if the partial volume
+For a three-point scheme the second upwind unknown $\stencildof{uu}{g}$ counts
+as well, with the smaller one of its fractions before and after the sweep: a
+control volume without the phase has no value of it. Here
+$\stencildof{u}{g,f}=\dminus{g}$ if the partial volume
 $\dweight{g}{f}\dt\meas{f}\volumeflux^{\phase}_f$ is non-negative and
 $\dplus{g}$ otherwise, and $\minfracval$ is \code{ctu_threshold} (default
 $\half$, in $(0,1]$). Keeping the partial interpolated volumes separate
@@ -1238,7 +1253,8 @@ shows them on a walled composite mesh; in detail:
   staggered fraction~\cref{eq:momentum:predicted}, the volume-weighted
   average over the staggered control volume of the cell fractions predicted
   for the end of the sweep, is below the threshold at one of the two
-  unknowns, $\min(\stagpred{\phase,\splitlevel{j}}{\dminus{g}},\stagpred{\phase,\splitlevel{j}}{\dplus{g}})<\minfracval$
+  unknowns, $\min(\stagpred{\phase,\splitlevel{j}}{\dminus{g}},\stagpred{\phase,\splitlevel{j}}{\dplus{g}})<\minfracval$,
+  or at the second upwind unknown of a three-point scheme
   (\srcsym{src/two_phase/phase_face_transport.jl}{_phase_transport}). The
   threshold is the keyword \code{ctu_threshold} of
   \apitype{WYAdvectionWorkspace}, default $\half$, in $(0,1]$
