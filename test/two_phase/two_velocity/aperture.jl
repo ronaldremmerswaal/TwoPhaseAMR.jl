@@ -207,41 +207,47 @@ function bubble_at_rest()
     )
     flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(FluxMimeticProjection()))
     # One period of the oscillation with four waves around the bubble. With the curvature of
-    # the fit the velocity of the gas exceeds the capillary speed 1 / sqrt(radius).
+    # the fit the velocity of the gas comes close to the capillary speed 1 / sqrt(radius).
     simulate!(flow, 0.0726)
     @test sample(flow, MaximumVelocity()) < 0.02
     return @test sample(flow, KineticEnergy()) < 1.0e-6
 end
 
-# An inclined flat interface at rest is neutrally stable: noise in the volume fractions
-# makes waves, but these must not grow. They do if small cells take a mean curvature of
-# their neighbours.
-function flat_interface_at_rest()
-    n, noise = 16, 1.0e-6
-    function flow(noise)
-        mesh = BlockTreeMesh(; base_mesh = (2n, n), block_size = (8, 8), extent = (2.0, 1.0), periodic = (true, true))
-        stripe(x, y) = (s = y - x / 2 - 0.1 / n; (abs(s - round(s)) - 0.25) / sqrt(1.25))
-        field = InterfaceField(mesh, stripe; lipschitz = 1)
-        for b in eachindex(mesh.blocks)
-            f = interior(field.fraction, b)
-            for (k, i) in enumerate(eachindex(f))
-                0.01 < f[i] < 0.99 && (f[i] += noise * sinpi(1.37k^2 + 0.71b))
-            end
+# The capillary force is the transpose of the volume fluxes. An interface at rest then only
+# oscillates if the derivative of the curvatures with respect to the volumes is symmetric.
+# For heights it is; a mean over neighbours in all small cells is not, and lets noise on an
+# inclined flat interface grow.
+function symmetric_curvature()
+    n, step = 16, 1.0e-6
+    mesh = BlockTreeMesh(; base_mesh = (2n, n), block_size = (8, 8), extent = (2.0, 1.0), periodic = (true, true))
+    stripe(x, y) = (s = y - x / 2 - 0.1 / n; (abs(s - round(s)) - 0.25) / sqrt(1.25))
+    field = InterfaceField(mesh, stripe; lipschitz = 1)
+    s, refs = (; topology = TP._mimetic_topology(mesh)), TP._cell_references(mesh)
+    cut = findall(r -> 0.001 < TP._get(field.fraction, r) < 0.999, refs)
+    curvatures() = (TP.reconstruct!(field); [TP._supported_curvature(s, field, refs, c) for c in cut])
+    derivative = stack(cut) do c
+        block, i, j = refs[c].block, refs[c].i, refs[c].j
+        values = interior(field.fraction, block)
+        start = values[i, j]
+        high, low = map((step, -step)) do change
+            values[i, j] = start + change
+            curvatures()
         end
-        TP.reconstruct!(field)
-        physics = TwoPhase(field; density = (1.0, 0.001), dynamic_viscosity = (0.0, 0.0), surface_tension = 1.0)
-        return FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(FluxMimeticProjection()))
+        values[i, j] = start
+        (high .- low) ./ 2step
     end
-    rest, disturbed = flow(0.0), flow(noise)
-    dt = 0.4 * sqrt(1.001 / (4pi * n^3))
-    for _ in 1:240
-        step!(rest, dt)
-        step!(disturbed, dt)
-    end
-    difference = maximum(eachindex(rest.interface.mesh.blocks)) do b
-        maximum(abs, interior(rest.interface.fraction, b) .- interior(disturbed.interface.fraction, b))
-    end
-    return @test difference < 4noise
+    @test minimum(c -> min(TP._get(field.fraction, refs[c]), 1 - TP._get(field.fraction, refs[c])), cut) < 0.1
+    return @test norm(derivative - derivative') < 1.0e-6 * norm(derivative)
+end
+
+# The first row along a wall with a contact angle has a curvature of its own.
+function contact_row()
+    mesh = BlockTreeMesh(; base_mesh = (32, 16), block_size = (8, 8), extent = (2.0, 1.0), periodic = (true, false))
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 1.01, y + 0.15) - 0.3; lipschitz = 1)
+    s, refs = (; topology = TP._mimetic_topology(mesh)), TP._cell_references(mesh)
+    row = findall(r -> 0 < TP._get(field.fraction, r) < 1 && r.j == 1 && mesh.blocks[r.block].origin[2] == 0, refs)
+    @test any(c -> iszero(TP._get(field.curvature_quality, refs[c])), row)
+    return @test all(c -> TP._supported_curvature(s, field, refs, c) == TP._get(field.curvature, refs[c]), row)
 end
 
 function replay_drop()
@@ -970,7 +976,8 @@ end
         static_drop(swap)
     end
     @testset "Flux MM bubble at rest, cells without heights" bubble_at_rest()
-    @testset "Flux MM inclined flat interface at rest" flat_interface_at_rest()
+    @testset "Curvature as a symmetric function of the volumes" symmetric_curvature()
+    @testset "Curvature of the first row along a wall" contact_row()
     replay_drop()
     @testset "Replay of a step with layers" replay_layers()
     @testset "Midpoint stress at disparate mass scales" begin

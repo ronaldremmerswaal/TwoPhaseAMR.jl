@@ -154,15 +154,21 @@ end
 # curvatures of its two cells, so each of them counts at full weight; the face curvature
 # (`_face_curvature`) leaves out a cell without heights. The fit on which such a cell falls
 # back is off by up to 30 % on a drop of six cells per radius. Take the mean of the
-# neighbours that do have heights, with the weights of the face curvature.
+# neighbours that do have heights, with the weights of the face curvature. The first row
+# along a wall with a contact angle has a curvature of its own (`_contact_line_curvature!`).
 # Only there: a mean in all small cells makes an inclined flat interface at rest unstable.
 # Force and volume fluxes are transposes of each other, and the derivative of the curvature
 # with respect to the volumes has to be symmetric. For columns of cells it is, for a mean
 # over neighbours it is not.
 function _supported_curvature(s, field, refs, c)
     t = s.topology
-    kappa = _get(field.curvature, refs[c])
-    iszero(_get(field.curvature_quality, refs[c])) || return kappa
+    ref = refs[c]
+    kappa = _get(field.curvature, ref)
+    iszero(_get(field.curvature_quality, ref)) || return kappa
+    for wall in 1:4
+        isnothing(field.contact_angles[wall]) && continue
+        _in_wall_row(field.mesh, field.mesh.blocks[ref.block], ref.i, ref.j, wall) && return kappa
+    end
     total = mean = 0.0
     for k in 1:4, f in (t.sides[k, c], t.second[k, c])
         f > 0 || continue
