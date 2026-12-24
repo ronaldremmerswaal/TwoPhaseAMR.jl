@@ -136,15 +136,15 @@ _phase_momentum_sources(::MomentumAdvectionWorkspace) = nothing
 
 function _advect_phase_momentum!(
         workspace::MomentumAdvectionWorkspace, work, field, axis, sources,
-        density, scheme, amr_interface_scheme,
+        density, scheme, amr_interface_scheme, phase_interface_scheme,
     )
     _advect_momentum_component!(
         workspace.x, work, field, axis, density, work.ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme,
     )
     _advect_momentum_component!(
         workspace.y, work, field, axis, density, work.ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme,
     )
     return workspace
 end
@@ -162,7 +162,7 @@ function _advect_momentum_component!(
         component::MomentumComponentWorkspace,
         work::WYAdvectionWorkspace, field::InterfaceField,
         axis, density, ctu_threshold, scheme,
-        amr_interface_scheme
+        amr_interface_scheme, phase_interface_scheme
     )
     q = component.value
     mesh = q.mesh
@@ -201,6 +201,12 @@ function _advect_momentum_component!(
             component.advection, schedule, flux, values, oldc, liquid, axis,
         )
     end
+    reconstruction = phase_interface_scheme isa CTU2 ? _linear_reconstruction!(work) : nothing
+    isnothing(reconstruction) || _reconstruct!(
+        reconstruction, component.advection, values, oldc, newc, density,
+        (component.liquid_limiter, component.gas_limiter), (work.liquid_flux, work.gas_flux),
+        axis, (scheme, amr_interface_scheme), field.fraction_floor,
+    )
     @_parallel for output in 1:length(values)
         value = zero(eltype(delta))
         for (rho, flux, liquid, limiter) in (
@@ -219,6 +225,7 @@ function _advect_momentum_component!(
                 nm, np = liquid ? (newc[m], newc[p]) :
                     (1 - newc[m], 1 - newc[p])
                 _, minus_difference, plus_difference = _phase_transport(
+                    reconstruction, liquid ? 1 : 2, oldc, newc,
                     face, schedule, flux, mesh, values,
                     cm, cp, nm, np, ctu_threshold,
                     scheme, amr_interface_scheme,

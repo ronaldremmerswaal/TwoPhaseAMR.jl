@@ -53,7 +53,10 @@ end
 """CMDGFM capillary wave: `k` wavelengths wide, the interface band refined to
 `max_level`. `adaptation = false` skips the setup refinement and the
 adaptation criteria, leaving the uniform base mesh (the allocation case)."""
-function capillary_flow(; k = 4, max_level = 2, adaptation = true, diagnostics = ())
+function capillary_flow(;
+        k = 4, max_level = 2, adaptation = true, diagnostics = (), model = CMDGFM,
+        numerics = NavierStokesOptions(),
+    )
     wavelength = 1.0
     wavenumber = 2pi / wavelength
     density = (1.0, 1.0e-3)
@@ -77,7 +80,7 @@ function capillary_flow(; k = 4, max_level = 2, adaptation = true, diagnostics =
     end
     physics = TwoPhase(interface; density, dynamic_viscosity, surface_tension)
     flow = FlowSimulation(
-        mesh, physics; velocity_model = CMDGFM, boundary = FreeSlip(), diagnostics,
+        mesh, physics; velocity_model = model, boundary = FreeSlip(), diagnostics, numerics,
         adaptivity = adaptation ?
             Adaptivity(criteria = (refinement,)) : Adaptivity(),
     )
@@ -263,9 +266,18 @@ function stokes3_flow(max_level)
     return run.flow, 0.5 * stable_timestep(run.flow)
 end
 
+const LINEAR_INTERFACE_FLUX = NavierStokesOptions(
+    advection = AdvectionOptions(phase_interface_scheme = CTU2()),
+)
+
 """Cases: name, number of fixed-dt steps, and the flow builder."""
 const CASES = (
     ("capillary", 10, () -> capillary_flow(diagnostics = TWO_PHASE_DIAGNOSTICS)),
+    ("capillary_ctu2", 10, () -> capillary_flow(numerics = LINEAR_INTERFACE_FLUX)),
+    (
+        "capillary_ctu2_one", 10,
+        () -> capillary_flow(model = OneVelocityModel(), numerics = LINEAR_INTERFACE_FLUX),
+    ),
     ("capillary_mimetic", 10, () -> mimetic_capillary_flow(diagnostics = TWO_PHASE_DIAGNOSTICS)),
     ("mimetic_amr", 10, () -> mimetic_amr_flow(diagnostics = TWO_PHASE_DIAGNOSTICS)),
     ("droplet", 6, () -> droplet_flow(2; diagnostics = TWO_PHASE_DIAGNOSTICS)),

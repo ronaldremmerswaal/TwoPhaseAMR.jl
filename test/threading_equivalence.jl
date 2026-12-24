@@ -17,7 +17,8 @@ covering them."""
 const ADAPTED_CASES = ("stokes3_two", "mimetic_amr")
 
 const EQUIVALENCE_CASES = (
-    "taylor_green", "droplet", "droplet_mimetic", "capillary", "capillary_mimetic",
+    "taylor_green", "droplet", "droplet_mimetic", "capillary", "capillary_ctu2",
+    "capillary_ctu2_one", "capillary_mimetic",
     "mimetic_amr", "stokes3_two", "cylinder", "cylinder_lsstag",
     "solid_lsstag", "solid_lsstag_mimetic", "solid_lsstag_sides",
 )

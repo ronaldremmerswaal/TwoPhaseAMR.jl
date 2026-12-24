@@ -29,7 +29,8 @@ For two-phase flow, directionally split Weymouth--Yue interface advection first
 computes the liquid and gas volumes crossing every centred face. The momentum
 stage interpolates those same volume fluxes to staggered control volumes and
 advects the two intrinsic phase velocities with CTU upwinding near the
-interface. Only intrinsic velocity is stored. Compatible phase scalars follow
+interface (or the linear reconstruction selected by
+`phase_interface_scheme = CTU2()`). Only intrinsic velocity is stored. Compatible phase scalars follow
 the same construction, so a scalar equal to one in either phase is recovered
 exactly. Intrinsic recovery divides only above `sqrt(eps(T))` phase fraction.
 
