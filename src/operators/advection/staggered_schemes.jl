@@ -24,7 +24,8 @@ including coarse--fine interfaces. It does not select a passive-scalar scheme.
 For [`FluxMimeticProjection`](@ref) this is the only choice and selects that
 model's centred Reynolds operator in its own inertia metric. Only there the order
 may be 4: where the cells are full of one phase, the velocities of cells and faces
-are means of fourth order, which keep the kinetic energy as well. [`ShearLayer`](@ref)
+are means of fourth order, which keep the kinetic energy as well. Next to a change of
+the mesh width the accuracy is not better than with order 2. [`ShearLayer`](@ref)
 always uses order 4 and rejects an explicit 2.
 """
 struct SymmetryPreserving{O} <: AbstractStaggeredAdvectionScheme end

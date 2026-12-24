@@ -353,6 +353,7 @@ end
     s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, D = (0.2, 0.2), wave = 1.0); refined).op.s
     random, n = MersenneTwister(1), length(s.mesh.faces)
     flux = ntuple(p -> [s.apertures[f + (p - 1) * n] > 0 ? randn(random) : 0.0 for f in 1:n], 2)
+    foreach(volumes -> volumes[1:3:end] .= 0.0, flux)     # nothing crosses some of the faces
     work = SL._WetColumns()
     full = SL.WetTransport.full_cells!(work.full, s, s)
     @test any(full)
@@ -427,6 +428,75 @@ end
     change = maximum(i -> abs(flow.velocity[cld(i, n)].interior[mod1(i, n)] - before[cld(i, n)][mod1(i, n)]), s.wet)
     @test change < 1.0e-6
     @test abs(energy() / start - 1) < 1.0e-9
+end
+
+# The small parts of a layer lose the inertia that ties parts without a layer to their neighbours.
+# How well the layer is known differs from step to step, and after a change of the mesh, or at the
+# start, nothing is known yet. That alone must not change a velocity: in a step of vanishing length
+# the relative motion of a part of .3 h would otherwise grow by half. The layer along the grid gets
+# a disturbance that does not move the interface at all.
+@testset "shear layer: what is known about a layer does not change a velocity" for slope in (1, 0)
+    c = Stripes(; p = slope, q = 1, offset = 0.3, D = (0.03, 0.03), viscosity = (1.0e-6, 1.0e-6))
+    (; flow, mesh) = _stripe_flow(c; N = 32)
+    rng, size = MersenneTwister(7), 0.02
+    for v in flow.velocity
+        rows = randn(rng, 32)
+        noise(face) = slope == 1 ? randn(rng) : face.axis == 1 ? rows[ceil(Int, 32face.center[2])] : 0.0
+        v.interior .+= size .* noise.(mesh.faces)
+    end
+    project!(flow; max_cycles = 500)
+    before = map(v -> copy(v.interior), flow.velocity)
+    step!(flow, 1.0e-9; max_cycles = 500)
+    state = SL._two_velocity_flow_workspace!(flow.workspace.two_phase, flow.system.two_phase)
+    s, n = SL._aperture_operator!(state).s, length(mesh.faces)
+    small = [i for i in s.wet if s.apertures[i] < 0.5]
+    confidence = SL.layer_confidence!(state.projection_workspace.layer, 2n)
+    @test length(small) >= 64 && all(>(0.9), confidence[small])
+    change = maximum(i -> abs(flow.velocity[cld(i, n)].interior[mod1(i, n)] - before[cld(i, n)][mod1(i, n)]), s.wet)
+    @test change < 0.05size
+end
+
+# Where the interface lies on grid lines the faces are the interface, and nothing slides through
+# them, not even where a layer runs up against a bump or a step.
+@testset "shear layer: corners on grid lines keep the volume" begin
+    mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (8, 8), periodic = (true, false))
+    fraction = CellField(mesh)
+    for ref in SL._cell_references(mesh)
+        x, y = cellcenter(mesh, ref.block, ref.i, ref.j)
+        SL._set!(fraction, y < 0.5 + 0.125 * (0.2 < x < 0.5) + 0.0625 * (0.6 < x < 0.7) ? 1.0 : 0.0, ref)
+    end
+    flow = FlowSimulation(
+        mesh, TwoPhase(InterfaceField(fraction); density = (1.0, 0.01), dynamic_viscosity = (1.0e-5, 1.0e-6));
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()), boundary = FreeSlip(),
+        velocity = ((x, y, t, axis) -> 0.0, (x, y, t, axis) -> axis == 1 ? 1.0 : 0.0),
+    )
+    project!(flow; max_cycles = 500)
+    volume() = diagnostic_value(PhaseVolume(), simulation_state(flow))
+    before = volume()
+    step!(flow, 0.2 / 16; max_cycles = 500)
+    @test maximum(abs, volume() .- before) < 1.0e-9
+end
+
+# The fluid between a wall and the next face moves with the mean of the two velocities, and so
+# does the segment of a layer in this cell.
+@testset "shear layer: a segment next to a wall" begin
+    h = 1 / 16
+    mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (8, 8), periodic = (false, true))
+    interface = InterfaceField(mesh, (x, y) -> x - 0.4h; lipschitz = 1.5)
+    flow = FlowSimulation(
+        mesh, TwoPhase(interface; density = (1.0, 0.1), dynamic_viscosity = (1.0e-5, 1.0e-6));
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()), boundary = FreeSlip(),
+        velocity = ((x, y, t, axis) -> 0.0, (x, y, t, axis) -> axis == 2 ? 1.0 : 0.0),
+    )
+    project!(flow; max_cycles = 500)
+    model = flow.system.two_phase
+    state = SL._two_velocity_flow_workspace!(flow.workspace.two_phase, model)
+    op, work = SL._aperture_operator!(state), SL.ShearLayerWorkspace()
+    u = SL._aperture_gather!(zeros(2length(mesh.faces)), op, flow.velocity)
+    SL.shear_layers!(work, op.s, interface, u, model.density, model.dynamic_viscosity)
+    stretching = [face.axis == 1 ? face.center[1] : 0.0 for face in mesh.faces]
+    shifts = SL.layer_shifts!(work, op.s, stretching, 1.0)
+    @test length(shifts) == 16 && all(≈(h / 2), abs.(shifts))
 end
 
 # A drop at rest has no layer. The interface then moves with the phase velocities as in Flux
@@ -667,7 +737,8 @@ end
     for _ in 1:15
         step!(flow, 0.5stable_timestep(flow); max_cycles = 500)
     end
-    @test maximum(abs, volume() .- before) < 1.0e-12
+    # up to the fragments below `fraction_floor`
+    @test maximum(abs, volume() .- before) < 1.0e-9
     @test diagnostic_value(MaximumVelocity(), simulation_state(flow)) < 2
 end
 

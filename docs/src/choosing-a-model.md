@@ -109,8 +109,9 @@ velocities around it in every step and supplies these terms, see
 [`ShearLayer`](@ref). Use it for viscous Kelvin–Helmholtz waves and other flows
 whose interfacial layers are between about a tenth of a cell and a few cells
 thick. Where the velocity near the interface does not look like such a layer, the
-correction fades out. It needs two viscous phases, supports refinement but no
-embedded solids, and costs about twice as much per step as Flux MM without it.
+correction fades out. It needs two viscous phases, supports refinement, and costs
+about twice as much per step as Flux MM without it. Embedded solids are accepted,
+but the layers are not derived for an interface that ends at a solid.
 
 ### Experimental aperture methods
 

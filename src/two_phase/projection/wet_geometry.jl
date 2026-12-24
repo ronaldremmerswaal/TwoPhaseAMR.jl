@@ -104,9 +104,11 @@ _layer_share(confidence, i, j) =
 
 # Inertia of the wet parts below half an aperture relative to the largest face of their phase
 # nearby. It fades with the `confidence` in the layers: parts of a layer have a velocity of
-# their own, and to hold them back would damp the waves that the layer feeds.
+# their own, and to hold them back would damp the waves that the layer feeds. Returns the
+# ties `(slot, partner, weight without a layer, weight)` of a formulation with layers.
 function ties!(add!, mesh, topology, apertures, density, inertia = nothing; confidence = nothing)
     n = length(mesh.faces)
+    ties = Tuple{Int, Int, Float64, Float64}[]
     for p in 1:2
         slot(g) = g + (p - 1) * n
         for (f, face) in pairs(mesh.faces)
@@ -127,12 +129,14 @@ function ties!(add!, mesh, topology, apertures, density, inertia = nothing; conf
                     error("wet value requires lumping: face=$f phase=$p aperture=$a")
                 continue
             end
-            w = (1 - _layer_share(confidence, i, j)) * (1 - 2a) * TP._MIMETIC_TIE_BETA * mass
+            full = (1 - 2a) * TP._MIMETIC_TIE_BETA * mass
+            w = (1 - _layer_share(confidence, i, j)) * full
+            isnothing(confidence) || push!(ties, (i, j, full, w))
             add!(i, i, w); add!(j, j, w)
             add!(i, j, -w); add!(j, i, -w)
         end
     end
-    return
+    return ties
 end
 
 """Wet slots of layers below half an aperture, each with the largest face of the same phase
@@ -504,13 +508,13 @@ function assemble(
         end
         fitted += fitted_cell
     end
-    ties!(add!, mesh, topology, apertures, density; confidence)
+    ties = ties!(add!, mesh, topology, apertures, density; confidence)
     M = assemble_csc!(scratch, mi, mj, mv, 2n, 2n)
     Q = dropzeros!(assemble_csc!(scratch, qi, qj, qv, 4nc, 2n))
     face_volume = isnothing(s.solid) ? mesh.face_dual_volumes : s.solid.face_volume
     return (;
         M, D, Z, V, density, mesh, topology, wet, apertures, Q, grid, G, points, Rwet, fitted,
-        face_volume,
+        face_volume, ties,
     )
 end
 
