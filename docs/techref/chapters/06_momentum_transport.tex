@@ -897,9 +897,10 @@ $\hat x_f=\sum_\phase m_f^\phase\bar x_f^\phase/\sum_\phase m_f^\phase$, which i
 \end{equation}
 whose momentum is that of $\phi_f$ (\srcsym{src/two_phase/phase_reconstruction.jl}{_reconstruct!}).
 
-\emph{Slope.} The slope minimises, over $f$ itself and its up to eight neighbours $b$ that contain the phase,
+\emph{Slope.} With lengths in units of the cell the slope minimises, over $f$ itself and its up to eight neighbours $b$
+that contain the phase,
 \begin{equation}\label{eq:momentum:ctu2-slope}
-  \sum_b \frac{\alpha_b^\phase}{\max(|d_b|^2,h^2)}
+  \sum_b \frac{\alpha_b^\phase}{\max(|d_b|^2,1)}
   \left(\phi_b-c-g_f^\phase\cdot d_b\right)^2 ,
   \qquad d_b=\hat x_b-\hat x_f ,
 \end{equation}
@@ -908,20 +909,25 @@ unstable: where a wave along a front has its crest in $f$, the row behind the fr
 slope across the front, and the volumes that leave forwards exceed the value; such waves grow by 5 to 11\,\% per 100 steps
 if the front moves along the grid. If the centroids lie almost on a line (the determinant of the normal matrix is below
 $2\cdot10^{-3}$ times its squared trace), then only the slope along that line is used. The slope is zero where no cell of
-the stencil is filled by the phase, i.e.\ in films thinner than a cell, whose centroids lie almost on a line or alternate
-between the two sides of the film, so that a fit extrapolates and noise grows. Behind a plane interface the next cell
-diagonally inwards is always filled, hence linear data are transported exactly. The slope is also zero next to walls,
-solids and other levels of refinement, and in a control volume that is drained~\cref{eq:momentum:own-coefficient}.
+the stencil is filled by the phase. This is so in all films thinner than a cell, whose centroids lie almost on a line or
+alternate between the two sides of the film, so that a fit extrapolates and noise grows, but also in some films of up to
+one and a half cells and in droplets of less than three quarters of a cell in radius. Behind a plane interface the next
+cell diagonally inwards is always filled, hence linear data are transported exactly there if one velocity carries both
+phases. (If the phases slip, the parts of the faces that belong to them are those of the start of the step, which is a
+first-order error of the volume fluxes of both schemes.) The slope is also zero in the half control volumes on a wall, next
+to solids and other levels of refinement, and in a control volume that is
+drained~\cref{eq:momentum:own-coefficient}.
 
-\emph{Bound.} What stays behind in a control volume cannot deviate more from the mean than the reconstruction does in its
-box $B_f$. The slope is therefore reduced until
+\emph{Bound.} What stays behind in a control volume must not deviate more from the mean than the reconstruction does in
+its box $B_f$. With $m_f$ the first moment about $\bar x_f^\phase$ of the volume that leaves, the slope is therefore
+multiplied by
 \begin{equation}\label{eq:momentum:ctu2-guard}
-  |g_f^\phase\cdot m_f|
-  \le\bigl(\max(R_f,0)+128\varepsilon\,V_f\alpha_f^\phase\bigr)
-  \max_{x\in B_f}|g_f^\phase\cdot(x-\bar x_f^\phase)| ,
+  \min\left(1,\frac{S_f\max_{x\in B_f}|g_f^\phase\cdot(x-\bar x_f^\phase)|}{|g_f^\phase\cdot m_f|}\right),
+  \qquad S_f=\min\bigl(V_f\alpha_f^\phase-O_f,\;V_f\alpha_f^{\phase,\mathrm{new}}-I_f\bigr)^+ ,
 \end{equation}
-where $R_f=V_f\alpha_f^\phase-O_f$ is the volume that stays behind and $m_f$ the first moment about $\bar x_f^\phase$ of
-the volume $O_f$ that leaves (\srcsym{src/two_phase/phase_reconstruction.jl}{_bound_slope}). The new value is then bounded
+both evaluated with the slope of the fit (\srcsym{src/two_phase/phase_reconstruction.jl}{_bound_slope}). Here $O_f$ and
+$I_f$ are the volumes that leave and enter during the sweep. The second term is the smaller one in a sweep that contracts
+the control volume, because the dilation term then removes volume with the mean value. With it the new value stays bounded
 however little of the phase is left.
 
 \emph{Where it acts.} A dual face takes the linear flux if a control volume beside it is not full of the phase, before the
@@ -929,11 +935,14 @@ sweep or after it, or if a three-point bulk scheme reads an upstream value from 
 (\srcsym{src/two_phase/phase_reconstruction.jl}{_takes_linear_flux}). The bulk flux, the dilation and the drain terms are
 unchanged.
 
-\emph{Accuracy.} In a reversing vortex up to 256 cells per side the $L^1$ error of a phase as a whole has order 1.8 to 2.0
-(\code{CTU()}: 1.3 to 1.6). In the cut control volumes the order is 1.1 to 1.4 (\code{CTU()}: 0.6 to 0.7), and the errors
-are four to ten times smaller. The order at the interface is a property of the combination with the Lax--Wendroff flux:
+\emph{Accuracy.} In the reversing vortex of period one with up to 256 cells per side the $L^1$ error of a phase as a whole
+has order 1.8 to 2.0 (\code{CTU()}: 1.3 to 1.6). In the cut control volumes the order is 1.1 to 1.4 (\code{CTU()}: 0.6 to
+0.7), and at the largest deformation the errors are five to seven times smaller at 128 cells. In a translation over one
+period and a solid-body rotation they are one and a half to four times smaller; after five periods of translation that of
+the gas is 13\,\% larger. The order at the interface is a property of the combination with the Lax--Wendroff flux:
 a slab in one dimension with exact geometry has the same. The tests check linear data, bounds in control volumes that
-empty, conservation and constants on periodic, walled, adaptive and solid meshes, the two instabilities above and
+empty, conservation and constants on periodic, walled, adaptive and solid meshes, independence of the place where a periodic
+direction closes, the two instabilities above and
 simulations on a mesh that adapts
 (\testsym{test/two_phase/ctu2.jl}{CTU2 transports linear data exactly past a plane interface}).
 

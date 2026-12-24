@@ -105,8 +105,8 @@ scalars. A partial phase volume carries the value at its centroid of a linear
 reconstruction in the control volume it leaves. The slope is a least-squares fit
 to the neighbouring control volumes. It is reduced only where hardly anything of
 the phase stays behind, so that the new value is bounded however little that is,
-and it is zero where no cell of the stencil is filled by the phase (films thinner
-than a cell). The scheme acts next to control volumes that are not full of the
+and it is zero where no cell of the stencil is filled by the phase, as in films
+thinner than a cell. The scheme acts next to control volumes that are not full of the
 phase; elsewhere the bulk scheme is used.
 """
 struct CTU2 end

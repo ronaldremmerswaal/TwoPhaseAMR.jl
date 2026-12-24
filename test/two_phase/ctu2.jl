@@ -35,7 +35,7 @@ of every face, on a uniform mesh. A stored value belongs to such a position: the
 half of each of its cells, shifted by half a cell towards the face.
 """
 function ctu2_positions(interface, density)
-    h = interface.mesh.blocks[1].spacing[1]
+    h = interface.mesh.blocks[1].spacing
     return map(interface.mesh.faces) do face
         parts = map((true, false)) do liquid
             (a, x), (b, y) = (ctu2_phase_part(interface, cell, liquid) for cell in (face.minus, face.plus))
@@ -86,7 +86,7 @@ function ctu2_translate(interface, functions, velocity, steps; density = (1000.0
         source.interior[k] = mixture
     end
     work, momentum_workspace = WYAdvectionWorkspace(interface), MomentumAdvectionWorkspace(interface)
-    dt = 0.4 * mesh.blocks[1].spacing[1] / sum(abs, velocity)
+    dt = 0.4 / sum(abs.(velocity) ./ mesh.blocks[1].spacing)
     for step in 1:steps
         advect!(
             interface, carrier, dt, work; staggered_scalars = scalars,
@@ -111,19 +111,25 @@ end
     functions = (
         (x, y) -> 1 + 0.7x - 0.3y, (x, y) -> -0.2 + 0.4x + 0.9y, (x, y) -> 0.5 - 0.6x + 0.8y,
     )
-    # The data are not periodic, and neither is the interface.
-    inside(part) = part.share > 1.0e-7 && all(z -> 0.3 < z < 0.7, part.position)
-    function largest_error(slope; ratio = 1000.0, options...)
-        mesh = BlockTreeMesh(; block_size = (16, 16), periodic = (true, true))
-        plane(x, y) = slope[2] * (y - 0.5) - slope[1] * (x - 0.5) - 0.3 / 16
-        interface = InterfaceField(mesh, plane; lipschitz = hypot(slope...), atol = 1.0e-9, maxdepth = 30)
-        results = ctu2_translate(interface, functions, (0.8, 0.45), 1; density = (ratio, 1.0), options...)
+    # The slope of the interface is in cells.
+    function largest_error(slope; ratio = 1000.0, extent = (1.0, 1.0), options...)
+        mesh = BlockTreeMesh(; block_size = (16, 16), extent, periodic = (true, true))
+        plane(x, y) = slope[2] * (y / extent[2] - 0.5) - slope[1] * (x / extent[1] - 0.5) - 0.3 / 16
+        interface = InterfaceField(
+            mesh, plane; lipschitz = hypot((slope ./ reverse(extent))...), atol = 1.0e-9, maxdepth = 30,
+        )
+        velocity = (0.8, 0.45) .* extent
+        results = ctu2_translate(interface, functions, velocity, 1; density = (ratio, 1.0), options...)
+        # The data are not periodic, and neither is the interface.
+        inside(part) = part.share > 1.0e-7 && all(z -> 0.3 < z < 0.7, part.position ./ extent)
         return maximum(part.error for parts in results for part in parts if inside(part))
     end
     linear = (; phase_interface_scheme = CTU2())
     for slope in ((0, 1), (1, 3), (1, 1), (2, 1), (-3, 10)), ratio in (1.0, 1000.0)
         @test largest_error(slope; ratio, linear...) < 1.0e-10
     end
+    @test largest_error((1, 1); extent = (1.0, 0.25), linear...) < 1.0e-10
+    @test largest_error((1, 2); extent = (0.05, 1.0), linear...) < 1.0e-10
     # The third value of a three-point scheme may belong to a cut control volume.
     @test largest_error((1, 1); scheme = Fromm(), linear...) < 1.0e-10
     @test largest_error((1, 1); scheme = MonotonizedCentral(), linear...) < 1.0e-10
@@ -151,6 +157,57 @@ end
     @test fine[1] < first_order[1] / 2
     # The interface does not depend on how momentum is transported.
     @test fraction == reference
+end
+
+@testset "CTU2 does not depend on where a periodic direction closes" begin
+    # With walls, or levels, the connections of the control volumes across the seam run backwards.
+    function carried(shift)
+        mesh = BlockTreeMesh(; block_size = (16, 16), periodic = (true, false))
+        disc(x, y) = hypot(mod(x - shift, 1) - 0.5, y - 0.5) - 0.2
+        interface = InterfaceField(mesh, disc; lipschitz = 1)
+        functions = map((1, 2, 3)) do k
+            (x, y) -> k + sinpi(2(x - shift)) * cospi(y) + 0.3cospi(4(x - shift))
+        end
+        results = ctu2_translate(interface, functions, (1.0, 0.0), 40; phase_interface_scheme = CTU2())
+        place(face) = (face.axis, round(Int, 32mod(face.center[1] - shift, 1)), round(Int, 32face.center[2]))
+        return Dict(
+            (place(face), p) => part.value for (p, parts) in pairs(results)
+                for (face, part) in zip(mesh.faces, parts) if part.share > 1.0e-7
+        )
+    end
+    inside, across = carried(0.0), carried(0.5)
+    @test keys(inside) == keys(across)
+    @test maximum(abs(inside[k] - across[k]) for k in keys(inside)) < 1.0e-10
+end
+
+@testset "CTU2 values stay bounded in a sweep that contracts a control volume" begin
+    # Half a cell of gas enters the third column of cells, a quarter of liquid leaves it, and hardly
+    # any liquid stays: with the slope of the linear data its value would be -312.
+    n, h = 8, 1 / 8
+    mesh = BlockTreeMesh(; block_size = (n, n), periodic = (true, true))
+    left = 2h + (0.5 - 1.0e-4) * h
+    interface = InterfaceField(
+        mesh, (x, y) -> abs(x - (left + 0.75) / 2) - (0.75 - left) / 2; lipschitz = 1, atol = 1.0e-12, maxdepth = 30,
+    )
+    distance = (0.5, 0.5, 0.5, 0.25, 0.25, 0.3125, 0.375, 0.4375)
+    carrier = FaceVelocity(mesh, (x, y, t, axis) -> axis == 1 ? distance[mod(round(Int, x / h), n) + 1] : 0.0)
+    scalar, source, mixture = PhaseFaceScalar{2}(interface), FaceVelocity(mesh), FaceVelocity(mesh)
+    offset = sum(face -> face.axis == 1, mesh.faces)
+    for (k, parts) in pairs(ctu2_positions(interface, (1000.0, 1.0)))
+        liquid, gas, centre = (part.position[1] / h - 2.5 for part in parts)
+        source.interior[k] = centre
+        k > offset || continue
+        scalar.liquid.interior[k - offset], scalar.gas.interior[k - offset] = liquid, gas
+    end
+    advect!(
+        interface, carrier, h, WYAdvectionWorkspace(interface); staggered_scalars = (scalar,),
+        momentum = mixture, momentum_source = source, density = (1000.0, 1.0),
+        momentum_workspace = MomentumAdvectionWorkspace(interface), phase_interface_scheme = CTU2(),
+    )
+    integrate(scalar, :liquid)
+    values = [v for (v, a) in zip(scalar.liquid.interior, scalar.fraction.interior) if a > interface.fraction_floor]
+    @test all(-1 .< values .< 4.5)
+    @test maximum(abs, mixture.interior[(offset + 1):end]) < 6
 end
 
 @testset "CTU2 values stay bounded in control volumes that empty" begin

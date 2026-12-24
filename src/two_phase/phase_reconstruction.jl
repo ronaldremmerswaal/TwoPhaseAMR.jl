@@ -192,7 +192,7 @@ end
         slope = drained || !_gives_linear_flux(workspace, fluxes[p], old, new, p, f, axis, schemes) ?
             zero(anchor) :
             _bound_slope(
-                r, workspace, cells, old, fluxes[p], axis, p, f,
+                r, workspace, cells, old, new, fluxes[p], axis, p, f,
                 _fit_slope(r, workspace, cells, data, old, floor, p, f),
             )
         r.slope[p][f] = slope
@@ -229,7 +229,8 @@ end
 
 """
 Slope of phase `p` in control volume `f`: a least-squares fit of `c + slope * position` to the
-values of `f` and its up to eight neighbours, with weights `share / max(distance^2, h^2)`.
+values of `f` and its up to eight neighbours, with weights `share / max(distance^2, 1)`. Lengths are
+in units of the cell, so that the shape of the cells does not matter.
 
 The constant `c` is free. A fit through the value of `f` turns a wave along a front into a slope
 across it: `f` lies on the crest, the row behind the front on average below it. The volumes that
@@ -238,7 +239,8 @@ leave forwards then exceed the value, and the wave grows slowly when a front mov
 The slope is zero in a film, where no cell of the stencil is filled by the phase: the centroids of a
 film no thicker than a cell lie almost on a line or alternate between its two sides, so that a fit
 extrapolates and noise grows. Behind a plane interface the next cell diagonally inwards is filled,
-hence linear data stay exact. It is also zero next to walls, solids and other levels of refinement.
+hence linear data stay exact. It is also zero in the half control volumes on a wall, and next to
+solids and other levels of refinement.
 """
 @inline function _fit_slope(
         r::LinearReconstruction{T}, workspace, cells, data, old, floor, p, f,
@@ -250,46 +252,55 @@ hence linear data stay exact. It is also zero next to walls, solids and other le
     level = r.level[minus]
     level >= 0 && level == r.level[plus] || return none
 
-    mesh = workspace.tendency.mesh
-    spacing = SVector(mesh.blocks[fld1(minus, prod(mesh.block_size))].spacing)
+    spacing = _spacing(workspace, minus)
     sample(sums, g, step) =
-        _add_sample(sums, r, cells, data, old, floor, p, f, g, step, level, prod(spacing))
+        _add_sample(sums, r, cells, data, old, floor, p, f, g, step, level, spacing)
     sums = sample((zero(SMatrix{4, 4, T, 16}), false, true), f, none)
     for k in dual_offsets[f]:(dual_offsets[f + 1] - 1)
         face = schedule.faces[dual_faces[k]]
         g = _across(face, f)
-        step = _step(face, f, spacing)
+        step = _step(T, face, schedule, f)
         sums = sample(sums, g, step)
         face.axis == 1 || continue
         # The diagonal neighbours lie above and below those on the left and the right.
         for l in dual_offsets[g]:(dual_offsets[g + 1] - 1)
             next = schedule.faces[dual_faces[l]]
             next.axis == 2 || continue
-            sums = sample(sums, _across(next, g), step + _step(next, g, spacing))
+            sums = sample(sums, _across(next, g), step + _step(T, next, schedule, g))
         end
     end
     moments, filled, regular = sums
-    return filled && regular ? _solve_fit(moments) : none
+    return filled && regular ? _solve_fit(moments) ./ spacing : none
 end
 
+@inline function _spacing(workspace, cell)
+    mesh = workspace.tendency.mesh
+    return SVector(mesh.blocks[fld1(cell, prod(mesh.block_size))].spacing)
+end
 @inline _across(face, f) = face.minus == f ? face.plus : face.minus
-@inline function _step(face, f, spacing)
-    step = face.minus == f ? spacing[face.axis] : -spacing[face.axis]
-    return face.axis == 1 ? SVector(step, zero(step)) : SVector(zero(step), step)
+# On a mesh with walls or levels `minus` is only the lower index: the direction is the sign of the
+# weights, and differs where a periodic direction closes.
+@inline _points_forward(face, ::UniformDualAdvectionSchedule) = true
+@inline _points_forward(face, schedule::AMRDualAdvectionSchedule) =
+    schedule.flux_weights[face.first_weight] > 0
+@inline function _step(::Type{T}, face, schedule, f) where {T}
+    step = (face.minus == f) == _points_forward(face, schedule) ? one(T) : -one(T)
+    return face.axis == 1 ? SVector(step, zero(T)) : SVector(zero(T), step)
 end
 
 # Weighted products of (1, position, value) relative to `f`; whether a cell so far is filled by the
 # phase; and whether all cells so far have one level and no solid.
-@inline function _add_sample(sums, r, cells, data, old, floor, p, f, g, step, level, area)
+@inline function _add_sample(sums, r, cells, data, old, floor, p, f, g, step, level, spacing)
     moments, filled, regular = sums
     last(cells[g]) > 0 || return sums
     regular &= all(cell -> r.level[cell] == level, cells[g])
     share = _phase_fraction(old, g, p == 1)
     share > floor && isfinite(data[g]) || return moments, filled, regular
     filled |= any(cell -> r.fraction[p][cell] >= 1 - 64eps(share), cells[g])
-    position = step + r.anchor[g] - r.anchor[f]
+    position = step + (r.anchor[g] - r.anchor[f]) ./ spacing
     row = SVector(one(share), position[1], position[2], data[g] - data[f])
-    return moments + share / max(_inner(position, position), area) * row * row', filled, regular
+    weight = share / max(_inner(position, position), one(share))
+    return moments + weight * row * row', filled, regular
 end
 
 @inline function _solve_fit(moments::SMatrix{4, 4, T}) where {T}
@@ -311,34 +322,39 @@ end
 end
 
 """
-Reduce a slope of which too much leaves: what stays behind of the phase cannot deviate more from the
-mean than the reconstruction does in the box of the control volume. This bounds the new value also
+Reduce a slope of which too much leaves: what stays behind of the phase must not deviate more from the
+mean than the reconstruction does in the box of the control volume. What stays is the content before
+the sweep without what leaves, or the content after it without what enters if that is less: a sweep
+that contracts the control volume removes volume with the mean value. This bounds the new value also
 if hardly anything stays.
 """
 @inline function _bound_slope(
-        r::LinearReconstruction{T}, workspace, cells, old, flux, axis, p, f, slope,
+        r::LinearReconstruction{T}, workspace, cells, old, new, flux, axis, p, f, slope,
     ) where {T}
     iszero(slope) && return slope
     (; schedule, dual_offsets, dual_faces, dual_signs) = workspace
-    mesh = workspace.tendency.mesh
     _, centroid = _mass_centre(r, cells[f], _only(T, p))
-    leaving = zero(T), zero(centroid)
+    passing = zero(T), zero(T), zero(centroid)
     for k in dual_offsets[f]:(dual_offsets[f + 1] - 1)
         face = schedule.faces[dual_faces[k]]
         face.axis == axis || continue
         sign = dual_signs[k]
-        leaving = _fold_pieces(leaving, face, schedule, flux, mesh) do (volume, moment), index, part
+        passing = _fold_pieces(
+            passing, face, schedule, flux, workspace.tendency.mesh,
+        ) do (leaving, entering, moment), index, part
             out = max(sign * part, zero(T))
-            volume + out, moment + out * (r.piece[p][index] - centroid)
+            leaving + out, entering + max(-sign * part, zero(T)),
+                moment + out * (r.piece[p][index] - centroid)
         end
     end
-    volume, moment = leaving
-    content = _phase_dual_volume(schedule, f) * _phase_fraction(old, f, p == 1)
-    spacing = SVector(mesh.blocks[fld1(first(cells[f]), prod(mesh.block_size))].spacing)
-    range = abs(_inner(slope, centroid)) + _inner(abs.(slope), spacing) / 2
-    bound = (max(content - volume, zero(T)) + 128eps(T) * content) * range
+    leaving, entering, moment = passing
+    volume = _phase_dual_volume(schedule, f)
+    before, after = volume * _phase_fraction(old, f, p == 1), volume * _phase_fraction(new, f, p == 1)
+    stays = max(min(before - leaving, after - entering), zero(T)) + 128eps(T) * before
+    range = abs(_inner(slope, centroid)) +
+        _inner(abs.(slope), _spacing(workspace, first(cells[f]))) / 2
     taken = abs(_inner(slope, moment))
-    return taken > bound ? slope * (bound / taken) : slope
+    return taken > stays * range ? slope * (stays * range / taken) : slope
 end
 
 # ------------------------------------------------------------ the fluxes
