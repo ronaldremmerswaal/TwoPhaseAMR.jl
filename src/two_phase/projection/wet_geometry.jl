@@ -96,7 +96,16 @@ function restrict(A, slots, previous = nothing, index = Int[])
     return SparseMatrixCSC(n, n, ptr, resize!(rows, count), resize!(values, count))
 end
 
-function ties!(add!, mesh, topology, apertures, density, inertia = nothing)
+# Confidence in the layers at slot `i`: one that has just become wet had no layer yet, its
+# partner `j` had. Zero in a formulation without layers (`nothing`) and where no layer is
+# known (empty).
+_layer_share(confidence, i, j) =
+    isnothing(confidence) || isempty(confidence) ? 0.0 : max(confidence[i], confidence[j])
+
+# Inertia of the wet parts below half an aperture relative to the largest face of their phase
+# nearby. It fades with the `confidence` in the layers: parts of a layer have a velocity of
+# their own, and to hold them back would damp the waves that the layer feeds.
+function ties!(add!, mesh, topology, apertures, density, inertia = nothing; confidence = nothing)
     n = length(mesh.faces)
     for p in 1:2
         slot(g) = g + (p - 1) * n
@@ -118,7 +127,7 @@ function ties!(add!, mesh, topology, apertures, density, inertia = nothing)
                     error("wet value requires lumping: face=$f phase=$p aperture=$a")
                 continue
             end
-            w = (1 - 2a) * TP._MIMETIC_TIE_BETA * mass
+            w = (1 - _layer_share(confidence, i, j)) * (1 - 2a) * TP._MIMETIC_TIE_BETA * mass
             add!(i, i, w); add!(j, j, w)
             add!(i, j, -w); add!(j, i, -w)
         end
@@ -126,17 +135,18 @@ function ties!(add!, mesh, topology, apertures, density, inertia = nothing)
     return
 end
 
-"""Wet slots below half an aperture, each with the largest face of the same phase
+"""Wet slots of layers below half an aperture, each with the largest face of the same phase
 nearby as partner (the donor rule of `ties!`) and a stiffness: `(slot, partner,
-stiffness)`. A sliver has no velocity of its own: relative to its partner it moves with
-the fitted layer. The stiffness grows like `(SLIVER / a)^4` from zero at one half, per
+stiffness)`. A sliver of a layer has no velocity of its own: relative to its partner it
+moves with the layer. The stiffness grows like `(SLIVER / a)^4` from zero at one half, per
 density and cell area. There must be no threshold, where faces of almost equal aperture
-would be treated differently. Without a layer it is that of `ties!`, which fades with the
-`confidence` in the layers at the slot (empty: no layers): larger parts of a layer have a
-velocity of their own, and to hold them back would damp the waves that the layer feeds."""
+would be treated differently. It is proportional to the `confidence` in the layers at the
+slot: without a layer the difference to the partner is not known, and to take it away in
+every step would cost its energy. There the sliver has the inertia of `ties!`."""
 function slivers(s, confidence)
     n = length(s.mesh.faces)
     pairs = Tuple{Int, Int, Float64}[]
+    (isnothing(confidence) || isempty(confidence)) && return pairs
     for i in s.wet
         a = s.apertures[i]
         a < 0.5 || continue
@@ -146,10 +156,8 @@ function slivers(s, confidence)
         larger(g) = g > 0 && s.apertures[slot(g)] > a
         j = TP._mimetic_donor(s.topology, s.mesh, ring, slot, larger, s.apertures)
         j == 0 && continue
-        # A slot that has just become wet had no layer yet, its partner had.
-        c = isempty(confidence) ? 0.0 : max(confidence[i], confidence[j])
-        stiffness = min(SLIVER / a, 30.0)^4 - (2 * SLIVER)^4 + (1 - c) * (1 - 2a) * TP._MIMETIC_TIE_BETA
-        push!(pairs, (i, j, stiffness * s.density[p] * s.topology.area[f]^2))
+        stiffness = _layer_share(confidence, i, j) * (min(SLIVER / a, 30.0)^4 - (2 * SLIVER)^4)
+        stiffness > 0 && push!(pairs, (i, j, stiffness * s.density[p] * s.topology.area[f]^2))
     end
     return pairs
 end
@@ -375,10 +383,11 @@ end
 
 """Wet metric in fixed liquid/gas face order. Grid-line normals remain split
 until identification by the caller. G and V are physical areas; Q maps face
-values to cell/phase/component order, with component varying fastest."""
+values to cell/phase/component order, with component varying fastest. `confidence` is that in
+the layers at every slot, empty where no layer is known, `nothing` in a formulation without."""
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
-        topology = nothing, scratch = nothing, previous = nothing, work = nothing, tied = true
+        topology = nothing, scratch = nothing, previous = nothing, work = nothing, confidence = nothing
     )
     s = face_geometry(field, density; adaptive = true, topology, scratch, previous, work)
     bulk = isnothing(work) ? nothing : work.bulk
@@ -462,7 +471,7 @@ function assemble(
             offset = (p - 1) * n
             row = 4(c - 1) + 2(p - 1)
             B = view(G, :, :, p, c)
-            xx, xy, yy, fit = gram!(B, block, R, sides, m, segments, ok, tied ? nothing : lengths)
+            xx, xy, yy, fit = gram!(B, block, R, sides, m, segments, ok, isnothing(confidence) ? nothing : lengths)
             fitted_cell |= fit && m > 0
             B .*= h²
             for i in 1:m
@@ -495,7 +504,7 @@ function assemble(
         end
         fitted += fitted_cell
     end
-    tied && ties!(add!, mesh, topology, apertures, density)
+    ties!(add!, mesh, topology, apertures, density; confidence)
     M = assemble_csc!(scratch, mi, mj, mv, 2n, 2n)
     Q = dropzeros!(assemble_csc!(scratch, qi, qj, qv, 4nc, 2n))
     face_volume = isnothing(s.solid) ? mesh.face_dual_volumes : s.solid.face_volume
