@@ -203,7 +203,8 @@ end
 # the common density tests C and only the excess tests the intrinsic lift L:
 # R = (ρmin C + (ρmax - ρmin) L) / ρmax. Use R for donor selection and R'
 # for the load. Geometric's Cartesian traces already have C = L.
-function _aperture_pressure_rhs(op, model, u, unresolved, hydro)
+# `confidence` is that in the shear layers at every slot, `nothing` without layers.
+function _aperture_pressure_rhs(op, model, u, unresolved, hydro, confidence = nothing)
     s = op.s
     field = model.interface
     nf = length(s.mesh.faces)
@@ -282,9 +283,12 @@ function _aperture_pressure_rhs(op, model, u, unresolved, hydro)
         elseif iszero(al)
             force[f], force[nf + f] = 0.0, ag * Jg
         elseif tension
-            # Phases that slide along the interface feel the pressure on their own wet part.
-            bl, bg = model.interphase_drag isa ShearLayer ? (al, 0.0) :
-                _mimetic_booked_carriers(field, face, velocity, f, al, ag, model.density)
+            # The force does the work of the interface motion. The volumes that the sweeps
+            # carry through the face are those of the donors. Phases that slide with a
+            # layer feel the pressure on their own wet part.
+            bl, bg = _mimetic_booked_carriers(field, face, velocity, f, al, ag, model.density)
+            c = WetGeometry._layer_share(confidence, f, nf + f)
+            iszero(c) || ((bl, bg) = (c * al + (1 - c) * bl, (1 - c) * bg))
             Jh = face.area * (H[m] - H[p])
             difference = Jl - Jg - Jh
             force[f] = al * (Jg + Jh) + bl * difference
@@ -318,13 +322,13 @@ function _aperture_sources!(
     return _aperture_forces!(u, op, model, dt, unresolved, work)
 end
 
-function _aperture_forces!(u, op, model, dt, unresolved, work)
+function _aperture_forces!(u, op, model, dt, unresolved, work, confidence = nothing)
     tension = !iszero(model.sigma)
     gravity = any(!iszero, model.gravity)
     tension || gravity || return u
     hydro = gravity && model.pressure_projection isa FluxMimeticProjection &&
         (!isnothing(model.interface.geometry) || !allequal(op.s.topology.spacing))
-    rhs = tension || hydro ? _aperture_pressure_rhs(op, model, u, unresolved, hydro) :
+    rhs = tension || hydro ? _aperture_pressure_rhs(op, model, u, unresolved, hydro, confidence) :
         zeros(length(op.slots))
     if gravity && !hydro
         # Work of a common acceleration against each reconstructed phase

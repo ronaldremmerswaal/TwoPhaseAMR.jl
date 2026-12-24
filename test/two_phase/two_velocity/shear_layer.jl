@@ -385,6 +385,28 @@ end
     @test abs(energy() / start - 1) < 1.0e-9
 end
 
+# A drop at rest has no layer. The interface then moves with the phase velocities as in Flux
+# MM, and only the capillary force of Flux MM does the work of that motion: with the force of
+# sliding phases a drop gains energy until it breaks up.
+@testset "shear layer: a drop at rest feels the force of Flux MM" begin
+    velocities = map((ShearLayer(), InterphaseDrag())) do closure
+        mesh = BlockTreeMesh(; base_mesh = (24, 24), block_size = (8, 8), periodic = (true, true))
+        interface = InterfaceField(mesh, (x, y) -> hypot(x - 0.5, y - 0.5) - 0.15; lipschitz = 1.5)
+        flow = FlowSimulation(
+            mesh, TwoPhase(
+                interface; density = (1.0, 1.0e-3), dynamic_viscosity = (1.0e-8, 1.0e-11), surface_tension = 0.15
+            );
+            velocity_model = TwoVelocityModel(FluxMimeticProjection(), closure), boundary = FreeSlip(),
+        )
+        step!(flow, 1.0e-3; max_cycles = 500)
+        wet = SL._current_phase_face_apertures!(flow.interface)
+        reduce(vcat, [ifelse.(a .> 0, v.interior, 0.0) for (a, v) in zip(wet, flow.velocity)])
+    end
+    largest = maximum(abs, velocities[2])
+    @test largest > 0
+    @test maximum(abs, velocities[1] - velocities[2]) < 1.0e-6 * largest
+end
+
 @testset "shear layer: phases that move alike are transported by the sweeps" begin
     mesh = BlockTreeMesh(;
         base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true), max_level = 1,

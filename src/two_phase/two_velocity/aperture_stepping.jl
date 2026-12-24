@@ -249,7 +249,10 @@ function _shear_layer_sources!(v, op, model, phase, dt, unresolved, w, limit)
     _slave_slivers!(v, op, w.layer, w.solvers)
     _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, limit)
     _slave_slivers!(v, op, w.layer, w.solvers)
-    return _aperture_forces!(v, op, model, dt, unresolved, w.solvers)
+    confidence = layer_confidence!(w.layer, length(v))
+    _aperture_forces!(v, op, model, dt, unresolved, w.solvers, confidence)
+    empty!(confidence)          # the next geometry gets its own
+    return v
 end
 
 # Give the momentum of `v` to the independent unknowns: one velocity for the two
