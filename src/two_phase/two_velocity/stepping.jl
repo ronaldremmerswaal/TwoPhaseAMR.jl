@@ -11,6 +11,9 @@ end
 function _enforce_phase_velocity_boundary!(
         velocity::TwoPhaseVelocity, solver, time, inactive_failures,
     )
+    if solver.two_phase.pressure_projection isa AbstractApertureProjection
+        return _mark_dry_apertures!(velocity, solver.two_phase.interface)
+    end
     if solver.boundary isa Union{NoSlip, FreeSlip}
         enforce_no_permeation!(velocity)
     else
@@ -426,6 +429,12 @@ function step!(
     )
 
     state = _two_velocity_flow_workspace!(phase, model)
+    if state isa _ApertureState
+        return _aperture_step!(
+            velocity, pressure, solver, workspace, state, model, time_step, current_time,
+            force, dimensionless_tolerance, cycle_limit, geometry_prepared,
+        )
+    end
     _copy_velocity!(state.old_velocity, velocity)
     _enforce_phase_velocity_boundary!(
         state.old_velocity, solver, current_time, phase.inactive_failures,

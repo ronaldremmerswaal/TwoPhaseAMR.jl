@@ -300,6 +300,20 @@ and the curvature $\curv=\sum_i\fitweight{i}\curv^{(i)}/\sum_i\fitweight{i}$.
 Thus $\hfquality{i}=1$ for $\hfangle{i}\le\pi/5$, $\hfquality{i}=0$ for
 $\hfangle{i}\ge3\pi/10$, and one perfect candidate excludes the others.
 
+\begin{deviation}{Two adjacent mixed cells}
+If the strict stencil yields no normal, the geometry calculation tries
+\cref{eq:interface:height} on three complete seven-cell columns with
+opposite pure ends and at most two contiguous mixed cells per column.
+Two mixed values may be equal or out of order only if both are strictly
+on the same side of $\half$. The three heights must span less than one
+cell and exactly one signed direction must qualify. Exchanging two such
+fractions does not change the column sum. This allows for redistribution
+within a shallow sheet, but cannot distinguish every unresolved fold.
+The refinement test still uses strict column validity.
+See \srcsym{src/interface/height_functions.jl}{_stacked_height} and
+\testsym{test/indicator/phase/height_functions.jl}{Geometry of a transported minority stack}.
+\end{deviation}
+
 \emph{Wall normal.} In a cell adjacent to a non-periodic domain wall whose
 current line meets the wall side of the cell, the centred stencil lacks a column.
 With the wall normal along axis $k$, inward sign $\inward$, $t\neq k$ and the

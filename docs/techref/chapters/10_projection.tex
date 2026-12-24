@@ -1864,8 +1864,8 @@ curvatures of the cut cells are not averaged among themselves: replacing them
 by the weighted mean over a cut cell and its cut neighbours made the static
 drop violently unstable in the audit's runs (note \emph{Static drop
 stability}). An identified grid-line value (both cells pure) gets the common
-jump $\sigma\kappa_f\jump{I}_f\meas{f}$ with the face curvature
-of~\cref{ch:forces}. A face whose force needs a curvature that is not
+jump $\sigma\kappa_f\jump{I}_f$ times the open length of the face, with the
+face curvature of~\cref{ch:forces}. A face whose force needs a curvature that is not
 available gets no force and is counted in \code{unresolved_curvature_faces},
 as for the other projections. The projection has no options of its own.
 
@@ -2425,6 +2425,65 @@ bookings) brings it to rest, so the cause lies outside the booking of the
 difference term; it is not isolated. The static drop (the heavy phase
 inside) keeps late currents of $0.007$--$0.035$ in both labellings
 (\cref{sec:projection:mimetic}).
+
+\section{Flux mimetic formulation and shear layers (options)}\label{sec:projection:flux}
+\apitype{FluxMimeticProjection} is more than a projection. It replaces the
+staggered masses, the momentum transport and the capillary force as well, so
+that all of them use one inertia. With \apitype{ShearLayer} it also contains
+the shear layers on the interface that the mesh does not resolve. Both are
+derived in a document of their own \cite{remmerswaal2026}, with proofs, the
+choice of the constants and a comparison with the one-velocity model and the
+CMDGFM. This section only connects that document with the code. Both options
+are experimental; no default uses them.
+
+\emph{Unknowns and inertia.} A phase has a normal velocity on every face of
+which it wets a part, however small. A cell velocity per phase follows from the
+fluxes through the wet parts and their arms with respect to a point on the
+interface segment. The inertia is the kinetic energy of these cell velocities
+plus that of what they do not see, and it is not diagonal. The pressure
+gradient is its adjoint: a linear pressure gives the exact acceleration, the
+pressure does no work on the discrete kinetic energy, and a flat interface is
+in equilibrium under gravity at any inclination, except in cells that hold less
+than about one hundredth of a phase.
+
+\emph{Transport of momentum.} The momentum of the cell velocities is carried by
+the volumes that the geometric sweeps move, with a central scheme that is
+linearly implicit in the velocity (\apitype{SymmetryPreserving}; its keyword
+\verb|order| selects means of second or fourth order in cells that are full of
+one phase). A circulation along the interface is taken out of the sweeps and
+added to their volumes afterwards.
+
+\emph{Shear layers.} In every step each interface segment gets a flat layer of
+two error functions with one velocity and one traction at the interface, fitted
+to the phase velocities nearby. It supplies the velocity of the interface and
+the volumes that slide along it, the momentum flux of the velocity variation on
+a wet part, and the traction. A confidence between zero and one fades the
+layer out where the velocities do not look like one. Nothing is stored between
+two steps except the fractions, the velocities and the direction of the first
+sweep.
+
+\begin{center}\small
+\begin{tabular}{ll}
+\hline
+Part & Source in \verb|src/two_phase/| \\ \hline
+wet parts, points, reconstruction, inertia & \verb|projection/wet_geometry.jl| \\
+volume carrier, pressure system & \verb|projection/wet_projection.jl| \\
+momentum transport & \verb|projection/wet_transport.jl| \\
+time step, regrid & \verb|two_velocity/aperture_stepping.jl|, \verb|aperture_transfer.jl| \\
+viscosity without a layer, gravity, surface tension & \verb|two_velocity/aperture_sources.jl| \\
+circulation along the interface & \verb|two_velocity/aperture_circulation.jl| \\
+fit of the layers, their momentum & \verb|two_velocity/shear_layer.jl| \\
+sliding volumes & \verb|two_velocity/interface_transport.jl| \\
+stresses of the layers & \verb|two_velocity/shear_layer_stress.jl| \\ \hline
+\end{tabular}
+\end{center}
+
+\emph{Limits.} Two dimensions, square cells, first order in time, stationary
+impermeable walls. Drops at rest with fewer than about four cells per radius
+are unstable. A layer has one traction, so that wakes and strong pressure
+gradients along the interface are not represented, and it is not derived for an
+interface that ends at a solid. \apitype{GeometricMimeticProjection} is an
+earlier variant for uniform meshes that is kept for comparisons.
 
 \section{Fully discrete projection stage}\label{sec:projection:time}
 The projection is an algebraic problem for the given predictor and $\dt$;

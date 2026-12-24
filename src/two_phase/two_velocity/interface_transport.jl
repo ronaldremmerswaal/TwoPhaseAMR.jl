@@ -370,3 +370,207 @@ function _compute_directional_wy_fluxes!(
     end
     return work
 end
+
+# ---------------------------------------------------------------- sliding phases
+
+"""
+    SlidingPhases(phases, mesh)
+
+Two phases that slide along their interface. `phases` are the velocities that
+transport volume, `slide[p]` is the volume of phase `p` per time that slides through
+each face: the flow of the fitted layers relative to the interface, and the circulation
+that the bulk scheme takes out of the slip which the layers leave
+(`_subtract_slip_curl!`).
+
+First the phases slide. The sliding volumes close around the wet part of every cell,
+wherever the layer lies, so that a straight layer moves exactly at any slope. Then the
+directional sweeps move the interface and the cell scalars. They carry the wet part of
+each phase with `sweep[p]`, its velocity without the sliding, which along a straight layer
+is the velocity of the interface for both phases. Without layers all volumes are those of
+the bulk scheme. `interface` is the velocity of the interface on the faces, `fraction`
+holds the volume fractions of the start; the other arrays are work space.
+"""
+struct SlidingPhases{T, M}
+    phases::NTuple{2, FaceVelocity{T, M}}
+    sweep::NTuple{2, FaceVelocity{T, M}}
+    slide::NTuple{2, Vector{T}}
+    interface::Vector{T}
+    rest::Vector{T}                 # phase velocities of the wet faces without the layers
+    fraction::CellField{T, M}
+    slid::NTuple{2, Vector{T}}      # volumes of the phases that slid through the faces
+    volume::NTuple{2, Vector{T}}    # volumes of the phases in the cells
+    held::Vector{T}                 # share of its outflow that a cell holds back
+    short::Vector{Int8}             # phase of which a cell would give more than it has, 0: none
+end
+function SlidingPhases(phases::NTuple{2, FaceVelocity{T}}, mesh) where {T}
+    faces, cells = length(mesh.faces), ncells(mesh)
+    return SlidingPhases(
+        phases, ntuple(_ -> FaceVelocity(mesh, T), 2), (zeros(T, faces), zeros(T, faces)),
+        zeros(T, faces), zeros(T, 2faces), CellField(mesh, T), (zeros(T, faces), zeros(T, faces)),
+        (zeros(T, cells), zeros(T, cells)), zeros(T, cells), zeros(Int8, cells),
+    )
+end
+
+"""
+Advance the interface and cell scalars by one step for sliding phases, with the
+apertures that the caller has frozen. The phases slide along the interface of the start,
+to which their volumes belong; a cell holds back what it does not have of a phase. The
+sweeps carry the result. The other way round, the volumes would meet an interface that has
+moved on and leave drops behind in cells that it has just left.
+
+Neither part is solenoidal, only their sum. Both dilate the same phase of a cell, so that
+the two dilations cancel. The scalars slide by an implicit upwind update, which keeps
+constants, content and range however small the volume of a phase is.
+"""
+function _advect_transport_substep!(
+        field::InterfaceField{T}, velocity::SlidingPhases{T}, dt,
+        work::WYAdvectionWorkspace{T}; scalars = (), sweep_order,
+    ) where {T}
+    (; sweep, slide, fraction, slid) = velocity
+    foreach(copyto!, fraction.blocks, field.conditional_fraction.blocks)
+    foreach(volumes -> fill!(volumes, zero(T)), (work.open_flux, work.liquid_flux, work.gas_flux))
+    _add_phase_volumes!(work, slide, dt)
+    _limit_phase_fluxes!(work, velocity)
+    isempty(scalars) || _slide_scalars!(scalars, work, velocity)
+    _slide_fractions!(field, work, fraction)
+    copyto!(slid[1], work.liquid_flux)
+    copyto!(slid[2], work.gas_flux)
+    _advect_wy!(
+        field, sweep, dt, work; scalars, sweep_order,
+        check_timestep = false, initial_geometry_prepared = true, indicator_prepared = true,
+    )
+    _add_phase_volumes!(work, slid, one(T))
+    return field
+end
+
+# Volume of a cell that the solid leaves open.
+@inline function _open_volume(field, ref)
+    volume = field.mesh.blocks[ref.block].volume
+    return isnothing(field.geometry) ? volume : volume * _get(field.geometry.open_fraction, ref)
+end
+
+# Net outward volume of a cell and of its liquid, and what leaves it of each phase.
+@inline function _cell_volumes(work::WYAdvectionWorkspace{T}, cell) where {T}
+    net = liquid = liquid_out = gas_out = zero(T)
+    @inbounds for pointer in work.cell_face_offsets[cell]:(work.cell_face_offsets[cell + 1] - 1)
+        index, outward = work.cell_faces[pointer], work.cell_face_orientations[pointer]
+        net += outward * work.open_flux[index]
+        liquid += outward * work.liquid_flux[index]
+        liquid_out += max(outward * work.liquid_flux[index], zero(T))
+        gas_out += max(outward * work.gas_flux[index], zero(T))
+    end
+    return net, liquid, liquid_out, gas_out
+end
+
+"""
+Hold back what a cell does not contain of a phase, and let the other phase leave
+in its place. The volume through every face, hence incompressibility, is unchanged.
+All cells of a pass see the same face volumes, so that their order does not matter.
+"""
+function _limit_phase_fluxes!(work::WYAdvectionWorkspace{T}, velocity::SlidingPhases{T}) where {T}
+    (; fraction, held, short) = velocity
+    mesh = work.mesh
+    nx, ny = mesh.block_size
+    # What one cell holds back its neighbour does not get, which may then have too
+    # little itself. From the ninth pass on a cell gives only what it has without
+    # its neighbours: it is right for good, so that the passes end.
+    for pass in 1:(8 + ncells(mesh))
+        for b in eachindex(mesh.blocks), j in 1:ny, i in 1:nx
+            ref = CellRef(b, i, j)
+            cell = _cell_index(ref, nx, ny)
+            held[cell], short[cell] = _held_share(work, cell, _open_volume(work.interface, ref), _get(fraction, ref), pass > 8)
+        end
+        changed = false
+        for (index, face) in pairs(mesh.faces)
+            liquid = _held_volume(velocity, face, work.liquid_flux[index], 1)
+            gas = _held_volume(velocity, face, work.gas_flux[index], 2)
+            iszero(liquid) && iszero(gas) && continue
+            work.liquid_flux[index] += gas - liquid
+            work.gas_flux[index] += liquid - gas
+            changed = true
+        end
+        changed || break
+    end
+    return work
+end
+
+# The share of its outflow of one phase that a cell holds back, and that phase.
+@inline function _held_share(work::WYAdvectionWorkspace{T}, cell, volume, fraction, strict) where {T}
+    net, liquid_net, liquid_out, gas_out = _cell_volumes(work, cell)
+    # What the cell has of each phase. The dilation of the split update belongs to one of
+    # them: a contraction leaves less of it, an expansion is taken back by the sweeps.
+    full = fraction > 0.5
+    dilation = min(net, zero(T))
+    has = volume * fraction + full * dilation, volume * (one(T) - fraction) + !full * dilation
+    # Of the two remainders at most one is negative: their sum is half a cell or more.
+    liquid, gas = has[1] - liquid_net, has[2] - (net - liquid_net)
+    tolerance = 32eps(T) * (volume + liquid_out + gas_out)
+    min(liquid, gas) >= -tolerance && return zero(T), Int8(0)
+    phase = liquid < gas ? Int8(1) : Int8(2)
+    out = phase == 1 ? liquid_out : gas_out
+    iszero(out) && return zero(T), Int8(0)
+    given = strict ? has[phase] : out + min(liquid, gas)
+    return one(T) - clamp(given / out, zero(T), one(T)), phase
+end
+
+# What the cell that `phase` leaves through the face holds back there.
+@inline function _held_volume(velocity::SlidingPhases, face, flux, phase)
+    mesh = velocity.fraction.mesh
+    cell = _cell_index(flux > 0 ? face.minus : face.plus, mesh.block_size...)
+    return velocity.short[cell] == phase ? velocity.held[cell] * flux : zero(flux)
+end
+
+# Fractions after the face volumes of `work`, and the phase of every cell that takes the
+# dilation of these volumes and of the sweeps: the one that fills most of the cell. The
+# sweeps remove small remains of a phase; here only rounding errors are.
+function _slide_fractions!(field::InterfaceField{T}, work::WYAdvectionWorkspace{T}, start) where {T}
+    mesh = field.mesh
+    nx, ny = mesh.block_size
+    h = mesh.halo
+    snap = 128eps(T)
+    for b in eachindex(mesh.blocks), j in 1:ny, i in 1:nx
+        ref = CellRef(b, i, j)
+        old = _get(start, ref)
+        full = old > 0.5
+        work.indicator.blocks[b][i + h, j + h] = full
+        volume = _open_volume(field, ref)
+        iszero(volume) && continue
+        net, liquid, liquid_out, gas_out = _cell_volumes(work, _cell_index(ref, nx, ny))
+        c = old + (full * net - liquid) / volume
+        if (c > 0.5) != full
+            # The other phase fills most of the cell now: it takes the dilation of both parts.
+            work.indicator.blocks[b][i + h, j + h] = !full
+            c = old + (!full * net - liquid) / volume
+        end
+        open = volume / mesh.blocks[b].volume
+        _wy_fraction_in_bounds(c, open, one(T) + (liquid_out + gas_out) / mesh.blocks[b].volume) ||
+            error("WY conditional fraction out of bounds: $c in cell $ref")
+        c = clamp(c, zero(T), one(T))
+        c = c <= snap ? zero(T) : c >= 1 - snap ? one(T) : c
+        field.fraction.blocks[b][i + h, j + h] = open * c
+        field.conditional_fraction.blocks[b][i + h, j + h] = c
+        work.gas_carrier.blocks[b][i + h, j + h] = one(T) - c
+    end
+    return reconstruct!(field)
+end
+
+# Implicit upwind with the face volumes of `work`. The volumes of the cells leave out the
+# dilation, which the sweeps take back with the values that follow here.
+function _slide_scalars!(scalars, work::WYAdvectionWorkspace{T}, velocity::SlidingPhases{T}) where {T}
+    (; fraction, volume) = velocity
+    mesh = work.mesh
+    nx, ny = mesh.block_size
+    for b in eachindex(mesh.blocks), j in 1:ny, i in 1:nx
+        ref = CellRef(b, i, j)
+        cell = _cell_index(ref, nx, ny)
+        net, liquid, _, _ = _cell_volumes(work, cell)
+        c = _get(fraction, ref)
+        open = _open_volume(work.interface, ref)
+        volume[1][cell] = max(open * c - liquid, zero(T))
+        volume[2][cell] = max(open * (one(T) - c) - (net - liquid), zero(T))
+    end
+    for (p, flux) in enumerate((work.liquid_flux, work.gas_flux))
+        any(!iszero, flux) && _advect_upwind_phase!(scalars, mesh, volume[p], p, flux, one(T))
+    end
+    return nothing
+end

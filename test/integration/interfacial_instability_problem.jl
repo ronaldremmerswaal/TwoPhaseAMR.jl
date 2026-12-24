@@ -369,7 +369,11 @@ function _instability_target(case, final_time)
     return target
 end
 
-"""Construct the general thesis KH/RT interfacial-wave problem."""
+"""Construct the general thesis KH/RT interfacial-wave problem.
+
+Omit `scheme` for the model default: centred Reynolds transport for aperture
+projections, otherwise Lax–Wendroff with MC at AMR interfaces.
+"""
 function two_velocity_instability_setup(;
         cells_per_wavelength = 16,
         density_ratio = 3.0,
@@ -383,7 +387,7 @@ function two_velocity_instability_setup(;
         block_size = (8, 8), adaptation_interval = 5,
         reconstruction_method = :lhf,
         pressure_projection = CMDGFMProjection(),
-        scheme = LaxWendroff(),
+        scheme = nothing,
         velocity_model = nothing,
     )
     0 < initial_amplitude < 0.1wavelength || throw(
@@ -458,10 +462,11 @@ function two_velocity_instability_setup(;
         surface_tension = dispersion.surface_tension,
         gravity = (0.0, dispersion.vertical_gravity),
     )
+    advection = isnothing(scheme) ? AdvectionOptions() : AdvectionOptions(; scheme)
     flow = FlowSimulation(
         mesh, physics; velocity_model = selected_velocity_model,
         velocity = initial_velocity, boundary = _free_slip_boundaries(),
-        numerics = NavierStokesOptions(advection = AdvectionOptions(; scheme)),
+        numerics = NavierStokesOptions(; advection),
         adaptivity = Adaptivity(
             criteria = mixed_level ? (interface_indicator,) : (),
         ),

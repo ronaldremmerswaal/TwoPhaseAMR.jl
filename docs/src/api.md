@@ -63,15 +63,26 @@ diagnostics, or observer events.
 | Choice | Configure on | Values | Default |
 | --- | --- | --- | --- |
 | velocity formulation | `FlowSimulation` | `OneVelocityModel()`, `TwoVelocityModel(...)` | one velocity |
+| staggered momentum | `AdvectionOptions` | explicit interpolants or `SymmetryPreserving()` | `LaxWendroff()` with `MonotonizedCentral()` at AMR connections |
 | surface-tension force | `SurfaceTension` | `CGFM()`, `CSF()` | CGFM |
-| two-velocity projection | `TwoVelocityModel` | `CMDGFMProjection()`, `MimeticProjection()` | CMDGFM |
+| curvature estimate | `InterfaceField` | `:lhf`, `:integrated_arc` | `:lhf` |
+| two-velocity projection | `TwoVelocityModel` | `CMDGFMProjection()`, `MimeticProjection()`, `FluxMimeticProjection()`, `GeometricMimeticProjection()` | CMDGFM |
 | CMDGFM jump inference | `CMDGFMProjection` | `LinearJumpInference()`, `ConstantJumpInference()` | `LinearJumpInference()` |
-| interphase drag | `TwoVelocityModel` | `InterphaseDrag()`, `nothing` | `InterphaseDrag()` |
+| interface shear closure | `TwoVelocityModel` | `InterphaseDrag()`, `ShearLayer()` (Flux MM only), `nothing` | `InterphaseDrag()` |
 
 The two-velocity projection is meaningful only for `TwoVelocityModel`.
 Surface-tension force selection applies to either velocity model. A liquid/gas
 velocity tuple is rejected by `OneVelocityModel` instead of silently changing
 the formulation.
+The experimental [aperture methods](two-velocity-verification.md#Experimental-aperture-methods)
+select momentum transport as well as pressure projection. Flux MM accepts
+only [`SymmetryPreserving`](@ref), its default, and uses its own centred
+Reynolds operator, of second order or with `order=4` of fourth order in the
+bulk. Omit both `scheme` and `amr_interface_scheme` for
+Geometric MM. Neither changes the curvature method selected on the interface.
+For staggered one-velocity, CMDGFM and mimetic two-velocity flow, opt into
+[the full-step momentum solve](navier-stokes.md#Symmetry-preserving-momentum-transport)
+with `numerics=NavierStokesOptions(advection=AdvectionOptions(scheme=SymmetryPreserving()))`.
 
 A nonnegative number is shorthand for the default conservative ghost-fluid
 choice: `surface_tension=0.05` is equivalent to
@@ -166,6 +177,21 @@ Advanced users can work directly with:
 - scalar and staggered elliptic operators;
 - Krylov and multigrid workspaces;
 - field registries, recorders, snapshot stores, and frame rasterization.
+
+### Aperture projection modules
+
+For the supported simulation interface, select a projection on `TwoVelocityModel`.
+These lower-level modules expose the geometry and operators used in the
+[aperture verification cases](two-velocity-verification.md#Experimental-aperture-methods).
+
+```@docs
+TwoPhaseAMR.WetGeometry
+TwoPhaseAMR.WetGeometry.assemble
+TwoPhaseAMR.WetTransport
+TwoPhaseAMR.WetProjection
+TwoPhaseAMR.BentCut
+TwoPhaseAMR.GeometricMetric
+```
 
 ## Types and constants
 

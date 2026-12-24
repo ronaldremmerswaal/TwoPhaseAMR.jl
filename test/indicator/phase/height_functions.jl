@@ -229,6 +229,66 @@ end
     end
 end
 
+@testset "Geometry of a transported minority stack" begin
+    # The liquid above a shallow parabola is spread over two adjacent
+    # rows. Its column volume, hence its slope and second difference,
+    # are invariant as the minority fractions exchange order.
+    n = 16
+    mesh = BlockTreeMesh(; block_size = (n, n), periodic = (true, true))
+    for axis in 1:2, sign in (-1, 1), δ in (-0.001, 0.0, 0.001)
+        fraction = CellField(mesh)
+        a = interior(fraction, 1)
+        c = axis == 2 ? a : transpose(a)
+        c[:, 1:7] .= 0
+        c[:, 10:n] .= 1
+        for i in 1:n
+            x = i - 8
+            volume = 0.25 + 0.04x + 0.002x^2
+            c[i, 8] = volume / 2 - δ
+            c[i, 9] = volume / 2 + δ
+        end
+        sign < 0 && (c .= 1 .- c)
+        field = InterfaceField(fraction)
+        for j in 8:9
+            ref = axis == 2 ? CellRef(1, 8, j) : CellRef(1, j, 8)
+            normal = (TwoPhaseAMR._get(field.normal_x, ref), TwoPhaseAMR._get(field.normal_y, ref))
+            @test normal[3 - axis] / normal[axis] ≈ 0.04 atol = 64eps()
+            κ = -sign * 0.004n / (1 + 0.04^2)^1.5
+            @test TwoPhaseAMR._get(field.curvature, ref) ≈ κ atol = 64n * eps()
+        end
+        # The geometric fallback does not make the column valid for AMR.
+        valid, filament = TwoPhaseAMR._lhf_refinement_status(a, 8, 8)
+        @test valid == (δ > 0)
+        @test !filament
+    end
+end
+
+@testset "Stacked heights respect folds and competing strict heights" begin
+    # A pure gap, a majority reversal, a longer mixed run, a second
+    # crossing or an unavailable cell cannot supply a stacked sheet.
+    for column in (
+            [1, 1, 0, 0.2, 0.3, 0, 0],
+            [1, 1, 0.2, 0.6, 0, 0, 0],
+            [1, 1, 0.2, 0.3, 0.2, 0, 0],
+            [1, 1, 0.2, 0.3, 0, 1, 1],
+            [1, 1, 0.2, 0.3, NaN, 0, 0],
+        )
+        v = repeat(column, 1, 7)
+        @test isnothing(TwoPhaseAMR._lhf_geometry(v, 4, 4, (1.0, 1.0)))
+    end
+    # Along x there are two inverted minority cuts. Along y the three
+    # ordinary heights are 1.5, -0.30 and -0.21. Only y should contribute.
+    v = zeros(9, 9)
+    v[:, 1:3] .= 1
+    v[1:4, 4:6] .= 1
+    v[5, 4:6] .= (0.42, 0.4, 0.38)
+    v[6, 4:6] .= (0.45, 0.43, 0.41)
+    for (axis, values) in ((2, v), (1, transpose(v)))
+        g = TwoPhaseAMR._lhf_geometry(values, 5, 5, (1.0, 1.0))
+        @test g[3 - axis] / g[axis] ≈ (1.5 + 0.21) / 2
+    end
+end
+
 @testset "Physical interface height" begin
     mesh = BlockTreeMesh(
         base_mesh = (16, 16), block_size = (8, 8),
@@ -323,6 +383,50 @@ end
     ]
     @test all(rates .>= 2 - 0.3)
     @test any(>(0), ghf_counts)
+end
+
+@testset "Integrated arc curvature of an off-centre disk" begin
+    TP = TwoPhaseAMR
+    n, radius = 32, 0.2
+    mesh = BlockTreeMesh(block_size = (n, n), periodic = (true, true))
+    @test_throws ArgumentError InterfaceField(mesh; curvature_method = :unknown)
+    plane(f, r) = (TP._get(f.normal_x, r), TP._get(f.normal_y, r), TP._get(f.intercept, r))
+    for orientation in (1, -1)
+        levelset(x, y) = orientation * (hypot(x - 0.413, y - 0.473) - radius)
+        arc = InterfaceField(mesh, levelset; lipschitz = 1, curvature_method = :integrated_arc)
+        default = InterfaceField(copy(arc.fraction))
+        lhf = InterfaceField(copy(arc.fraction); curvature_method = :lhf)
+        copied = copy(arc)
+        mixed = [
+            r for r in TP._cell_references(mesh)
+                if 0 < TP._get(arc.fraction, r) < 1
+        ]
+        # Include cells that must borrow curvature from covered neighbours.
+        @test any(r -> iszero(TP._get(arc.curvature_quality, r)), mixed)
+        @test all(r -> plane(default, r) == plane(lhf, r) == plane(arc, r), mixed)
+        @test all(r -> TP._get(default.curvature, r) == TP._get(lhf.curvature, r), mixed)
+        # Ordinary height differences retain truncation error even on a circle.
+        @test any(r -> !isapprox(TP._get(default.curvature, r), TP._get(arc.curvature, r)), mixed)
+        @test all(r -> TP._get(copied.curvature, r) == TP._get(arc.curvature, r), mixed)
+        # Arc differences amplify round-off by (R/h)^2, then scale by 1/h.
+        error = maximum(r -> abs(TP._get(arc.curvature, r) - orientation / radius), mixed)
+        @test error <= 64eps() * (radius * n)^2 * n
+    end
+end
+
+@testset "Integrated arc leaves the contact-line curvature of a plane intact" begin
+    n = 16
+    mesh = BlockTreeMesh(block_size = (n, n), periodic = (false, false))
+    field = InterfaceField(
+        mesh; curvature_method = :integrated_arc,
+        contact_angle = (nothing, nothing, acos(0.25), pi / 2),
+    )
+    # A vertical cut through column 8 has cos(θ) = 0. Only the bottom
+    # row feels (cos(θ) - cos(θ_w))/h; allow round-off scaled by 1/h.
+    initialize!(field, (1.0, 0.0), 7.5 / n)
+    curvature = interior(field.curvature, 1)
+    @test curvature[8, 1] ≈ -0.25n atol = 64eps() * n
+    @test maximum(abs, view(curvature, 8, 2:n)) <= 64eps() * n
 end
 
 @testset "Curvature is bounded by the local mesh resolution" begin

@@ -45,8 +45,8 @@ appropriate when a shared interfacial velocity is the intended closure.
 
 [`TwoVelocityModel`](@ref) stores separate intrinsic phase velocities. Its two
 independent numerical choices, the pressure projection and the viscous
-coupling of the phases across the interface ([`InterphaseDrag`](@ref)), are
-explicit:
+coupling of the phases across the interface ([`InterphaseDrag`](@ref), or
+[`ShearLayer`](@ref) for unresolved shear layers), are explicit:
 
 ```julia
 velocity_model = TwoVelocityModel(
@@ -97,6 +97,16 @@ otherwise. `:lhf_ghf` also uses a generalized height-function (GHF) normal
 when the local height function is unavailable; `:wy` uses WY normals.
 Curvature uses height functions and GHF fits independently of the selected
 normal method and is `NaN` when neither is available.
+
+If no ordinary local height stencil works, the reconstruction also checks
+whether transport has split a single sheet over two adjacent mixed cells.
+It can use their combined height even if the fractions are out of order,
+provided the same phase is in the majority in both. This requires three
+complete columns, opposite pure endpoints, at most two contiguous mixed
+cells per column, a height range below one cell and a unique admissible
+direction. This geometric assumption cannot distinguish every subcell fold.
+It changes neither cell fractions nor the stricter height-validity test
+used for refinement.
 
 In mixed cells cut by an embedded solid, every method instead uses an
 unconstrained solid-aware GHF fit for the PLIC normal, provided it does not

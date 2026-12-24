@@ -94,7 +94,7 @@ end
 # ---------------------------------------------------------------- static drop
 METRIC_DESCRIPTIONS["static drop/late_u"] = "largest value for t > T/2 (all present values)"
 METRIC_DESCRIPTIONS["static drop/late_u_resolved"] = "largest value for t > T/2 on mixed faces with phase aperture > 0.05"
-METRIC_DESCRIPTIONS["static drop/K_max"] = "largest kinetic energy (staggered phase masses)"
+METRIC_DESCRIPTIONS["static drop/K_max"] = "largest kinetic energy (aperture methods: full metric; otherwise staggered phase masses)"
 METRIC_DESCRIPTIONS["static drop/K_growth"] = "largest kinetic energy of the last third over that of the first third"
 METRIC_DESCRIPTIONS["static drop/steps"] = "time steps of `simulate!` (package step controller)"
 
@@ -212,10 +212,11 @@ METRIC_DESCRIPTIONS["Kelvin-Helmholtz/error"] = "normalised time-L2 error of the
 METRIC_DESCRIPTIONS["Kelvin-Helmholtz/grid_mean"] = "mean error of the five grid-line members (amplitude ×1, ×(1 ± 0.0025), ×(1 ± 0.005))"
 METRIC_DESCRIPTIONS["Kelvin-Helmholtz/grid_spread"] = "largest minus smallest error of the grid-line members"
 
-"""Inviscid KH (liquid below, DR 1000, We 0.5, n = 32 per wavelength, LW
-advection, CFL 0.35) after `two_velocity_instability_setup`, with the mean
-interface at `height` cell spacings above the grid line y = 0, the amplitude
-scaled by `factor` and the whole flow moving at `mean` (a Galilean boost)."""
+"""Inviscid KH (liquid below, DR 1000, We 0.5, n = 32 per wavelength,
+CFL 0.35) after `two_velocity_instability_setup`. Momentum transport is
+centred Reynolds for aperture projections and Lax–Wendroff otherwise.
+The wave has amplitude `amplitude`, mean height `height` in cell spacings
+above y = 0 and a Galilean boost `mean`."""
 function kh_run(m::Method, n; height = 0.0, amplitude = DEFAULT_WAVE_AMPLITUDE, mean = 0.0)
     dispersion = instability_dispersion(;
         density_ratio = 1000.0, weber = 0.5, bond = 0.0, mean_interface_velocity = mean, liquid_above = false,
@@ -235,7 +236,7 @@ function kh_run(m::Method, n; height = 0.0, amplitude = DEFAULT_WAVE_AMPLITUDE, 
     )
     flow = FlowSimulation(
         mesh, physics; velocity_model = velocity_model(m), velocity = two_phase_velocity(m, liquid, gas, levelset),
-        boundary = _free_slip_boundaries(), numerics = NavierStokesOptions(advection = AdvectionOptions(; scheme = LaxWendroff())),
+        boundary = _free_slip_boundaries(),
     )
     mode() = _instability_wave_amplitude(interface; liquid_above = false)
     add_diagnostic!(flow, :amplitude_real, state -> real(mode()))

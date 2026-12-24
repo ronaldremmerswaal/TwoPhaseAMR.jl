@@ -165,10 +165,22 @@ function _two_velocity_kinetic_energy(
     return result
 end
 
+function _aperture_diagnostic_state(state)
+    isnothing(state.workspace) && throw(
+        ArgumentError(
+            "aperture diagnostics need the flow workspace, including retained interface moments",
+        )
+    )
+    flow = _two_velocity_flow_workspace!(state.workspace.two_phase, state.solver.two_phase)
+    op = _aperture_operator!(flow)
+    w = flow.projection_workspace
+    return op, _aperture_gather!(w.values, op, state.velocity), w
+end
+
 function diagnostic_value(::KineticEnergy, state::SimulationState)
     velocity = state.velocity
-    volumes = _diagnostic_face_volumes(state)
     if velocity isa FaceVelocity
+        volumes = _diagnostic_face_volumes(state)
         model = state.solver.two_phase
         if isnothing(model)
             result = zero(eltype(velocity))
@@ -190,9 +202,13 @@ function diagnostic_value(::KineticEnergy, state::SimulationState)
     isnothing(model) && throw(
         ArgumentError("two-velocity kinetic energy requires two-phase physics"),
     )
+    if model.pressure_projection isa AbstractApertureProjection
+        op, u, _ = _aperture_diagnostic_state(state)
+        return dot(u, op.metric.M, u) / 2
+    end
     return _two_velocity_kinetic_energy(
         velocity, getfield(model, :interface), state.geometry,
-        getfield(model, :density), volumes,
+        getfield(model, :density), _diagnostic_face_volumes(state),
     )
 end
 
@@ -267,8 +283,8 @@ end
 
 function diagnostic_value(::LinearMomentum, state::SimulationState)
     velocity = state.velocity
-    volumes = _diagnostic_face_volumes(state)
     if velocity isa FaceVelocity
+        volumes = _diagnostic_face_volumes(state)
         T = eltype(velocity)
         model = state.solver.two_phase
         if !isnothing(model)
@@ -295,9 +311,13 @@ function diagnostic_value(::LinearMomentum, state::SimulationState)
     isnothing(model) && throw(
         ArgumentError("two-velocity momentum requires two-phase physics"),
     )
+    if model.pressure_projection isa AbstractApertureProjection
+        op, u, _ = _aperture_diagnostic_state(state)
+        return SVector{2}(op.s.Z' * (op.metric.M * u))
+    end
     return _two_velocity_linear_momentum(
         velocity, getfield(model, :interface), state.geometry,
-        getfield(model, :density), volumes,
+        getfield(model, :density), _diagnostic_face_volumes(state),
     )
 end
 
@@ -382,10 +402,15 @@ function _maximum_two_phase_velocity(velocity, interface::InterfaceField)
     return maximum_value
 end
 
-diagnostic_value(::MaximumVelocity, state::SimulationState) =
-    state.velocity isa FaceVelocity ?
-    _maximum_face_velocity(state.velocity) :
-    _maximum_two_phase_velocity(state.velocity, getfield(state.solver.two_phase, :interface))
+function diagnostic_value(::MaximumVelocity, state::SimulationState)
+    state.velocity isa FaceVelocity && return _maximum_face_velocity(state.velocity)
+    model = state.solver.two_phase
+    if model.pressure_projection isa AbstractApertureProjection
+        op, u, _ = _aperture_diagnostic_state(state)
+        return norm(view(u, op.s.wet), Inf)
+    end
+    return _maximum_two_phase_velocity(state.velocity, getfield(model, :interface))
+end
 
 function diagnostic_value(diagnostic::CFLTimeStep, state::SimulationState)
     isnothing(state.workspace) && throw(
@@ -426,10 +451,28 @@ function _diagnostic_divergence_velocity(state::SimulationState)
     velocity = state.workspace isa NavierStokesWorkspace ?
         state.workspace.projection.weighted_gradient :
         FaceVelocity(state.solver.mesh, T)
+    if state.solver.two_phase.pressure_projection isa AbstractApertureProjection
+        op, u, w = _aperture_diagnostic_state(state)
+        carrier = _aperture_carrier!(w.carrier, op, u)
+        return _diagnostic_volume_flux!(velocity, carrier, state.interface)
+    end
     return _diagnostic_volume_flux!(velocity, state.velocity, state.interface)
 end
 
 function diagnostic_value(::DivergenceNorm, state::SimulationState)
+    if state.velocity isa TwoPhaseVelocity &&
+            state.solver.two_phase.pressure_projection isa FluxMimeticProjection
+        # The projection's integrated flux excludes covered faces and counts
+        # an identified normal only once.
+        op, u, _ = _aperture_diagnostic_state(state)
+        flux = _aperture_apply(op.D, u, op.slots)
+        result = zero(eltype(flux))
+        for c in eachindex(flux)
+            area = op.s.V[c, 1] + op.s.V[c, 2]
+            iszero(area) || (result += abs2(flux[c]) / area)
+        end
+        return sqrt(result)
+    end
     velocity = _diagnostic_divergence_velocity(state)
     divergence = state.workspace isa NavierStokesWorkspace ?
         state.workspace.projection.divergence :

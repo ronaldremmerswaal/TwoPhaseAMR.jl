@@ -1,3 +1,21 @@
+# One lazily allocated linear solve, shared by both staggered components
+# and (for intrinsic momentum) both phases. Rebuild transit links each solve.
+mutable struct _SymmetricMomentumScratch{T}
+    inertia::Vector{T}
+    scale::Vector{T}
+    rhs::Vector{T}
+    solution::Vector{T}
+    residual::Vector{T}
+    trace::Vector{T}
+    dissipation::Vector{T}
+    level::Vector{Int}
+    transit::Vector{Int}
+    parent_offsets::Vector{Int}
+    parents::Vector{Int}
+    parent_weights::Vector{T}
+    krylov::Union{Nothing, Krylov.GmresWorkspace{T, T, Vector{T}}}
+end
+
 # Linear reconstruction of the phases during one sweep, for `CTU2()`. Pairs belong to the liquid and
 # the gas; positions are measured from the centre of a cell (see `phase_reconstruction.jl`).
 struct LinearReconstruction{T}
@@ -66,6 +84,7 @@ mutable struct WYAdvectionWorkspace{T, M <: BlockTreeMesh, F}
     const column_rates::Vector{T}
     const ctu_threshold::T
     const diagnostics::PhaseFluxDiagnostics{T}
+    symmetric_momentum::Union{Nothing, _SymmetricMomentumScratch{T}}
     linear::Union{Nothing, LinearReconstruction{T}}
 end
 function WYAdvectionWorkspace(
@@ -96,7 +115,7 @@ function WYAdvectionWorkspace(
         [block.key for block in mesh.blocks],
         zeros(Int32, nblocks(mesh) * mesh.block_size[2]), Int[], T[], T[],
         threshold,
-        PhaseFluxDiagnostics(T), nothing,
+        PhaseFluxDiagnostics(T), nothing, nothing,
     )
 end
 

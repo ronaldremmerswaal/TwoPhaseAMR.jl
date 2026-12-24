@@ -19,7 +19,8 @@
 
 Incompressible Navier--Stokes discretization. The typed constructor retains
 the supplied [`SinglePhase`](@ref) or [`TwoPhase`](@ref) physics and
-[`NavierStokesOptions`](@ref) as `system.physics` and `system.options`.
+[`NavierStokesOptions`](@ref) as `system.physics` and `system.options`,
+resolving the default advection scheme for `FluxMimeticProjection`.
 The keyword constructor accepts the corresponding material and numerical
 choices directly; supplying `interface` selects two-phase coefficients and
 compatible geometric transport. Both configurations run the same staged
@@ -28,6 +29,7 @@ compatible geometric transport. Both configurations run the same staged
 1. a conservative staggered convection update (Lax--Wendroff by default and
    optionally using a three-point limited AMR-interface flux), applied as
    sequential coordinate sweeps whose order alternates between time steps,
+   or a full-step two-phase momentum solve with [`SymmetryPreserving`](@ref),
 2. the optional user body force followed by a Crank--Nicolson/implicit-midpoint
    staggered viscous solve,
 3. optional phase forces (surface tension and gravity), and
@@ -56,9 +58,14 @@ rediscretized tree-geometric hierarchies by default; CG requires equal pre-
 and post-sweep counts for these hierarchies.
 
 For a liquid/gas velocity tuple, `two_velocity_projection` selects the
-physical pressure-gradient model. `CMDGFMProjection()` is the nonsymmetric
-conservative multidimensional ghost-fluid system and BiCGSTAB solve; it is the
-only supported projection.
+physical pressure-gradient model. The default `CMDGFMProjection()` uses
+the nonsymmetric conservative multidimensional ghost-fluid system. See
+[`MimeticProjection`](@ref), [`FluxMimeticProjection`](@ref) and
+[`GeometricMimeticProjection`](@ref) for metric-based alternatives.
+The two aperture projections use centred Reynolds momentum transport
+instead of step 1's staggered interpolants. `FluxMimeticProjection` accepts
+only `SymmetryPreserving()` and selects it by default. Omit `scheme` and
+`amr_interface_scheme` for `GeometricMimeticProjection`.
 `two_velocity_drag` is the viscous coupling of the two phase velocities
 across the interface, [`InterphaseDrag`](@ref) by default or `nothing`.
 """
@@ -136,8 +143,8 @@ end
 
 function NavierStokesSystem(
         mesh::M; density, dynamic_viscosity,
-        boundary = NoSlip(), scheme = LaxWendroff(),
-        amr_interface_scheme = default_amr_interface_scheme(scheme),
+        boundary = NoSlip(), scheme = _DefaultAdvection(),
+        amr_interface_scheme = _DefaultAdvection(),
         phase_interface_scheme = CTU(),
         multigrid::MultigridOptions = MultigridOptions(),
         coarse_size = multigrid.coarse_size,
@@ -210,8 +217,38 @@ function NavierStokesSystem(
     ) || throw(
         ArgumentError("geometry must share solver mesh and scalar type"),
     )
-    two_velocity_projection isa MimeticProjection &&
+    two_velocity_projection isa Union{MimeticProjection, AbstractApertureProjection} &&
         _reject_mimetic_pressure_options(options.pressure)
+    if two_velocity_projection isa FluxMimeticProjection
+        if !options.advection.specified
+            options = NavierStokesOptions(
+                AdvectionOptions(; scheme = SymmetryPreserving()),
+                options.pressure, options.diffusion, options.multigrid,
+                options.viscosity_averaging, options.embedded_viscous_closure,
+            )
+        end
+        options.advection.scheme isa SymmetryPreserving ||
+            throw(ArgumentError("FluxMimeticProjection requires SymmetryPreserving() momentum transport"))
+        two_velocity_drag isa ShearLayer && options.advection.scheme isa SymmetryPreserving{2} &&
+            throw(ArgumentError("ShearLayer requires SymmetryPreserving(; order=4), its default"))
+    elseif two_velocity_projection isa GeometricMimeticProjection && options.advection.specified
+        throw(ArgumentError("GeometricMimeticProjection supplies its own transport; omit scheme and amr_interface_scheme"))
+    elseif options.advection.scheme isa SymmetryPreserving{4}
+        throw(ArgumentError("SymmetryPreserving(; order=4) requires FluxMimeticProjection"))
+    end
+    physics isa SinglePhase && options.advection.scheme isa SymmetryPreserving &&
+        throw(ArgumentError("SymmetryPreserving() requires two-phase momentum transport"))
+    if two_velocity_projection isa AbstractApertureProjection
+        if two_velocity_projection isa GeometricMimeticProjection && !isempty(adaptivity.criteria)
+            throw(ArgumentError("GeometricMimeticProjection requires a fixed mesh"))
+        end
+        for face in mesh.boundary_faces
+            side = boundary isa VelocityBoundaryConditions ?
+                _side_boundary(boundary, face.axis, face.side) : boundary
+            side isa Union{FreeSlip, NoSlip{StationaryWall}} ||
+                throw(ArgumentError("aperture projections require stationary impermeable walls"))
+        end
+    end
     model, configured_density, configured_dynamic_viscosity = if physics isa SinglePhase
         rho = T(physics.density)
         mu = T(physics.dynamic_viscosity)

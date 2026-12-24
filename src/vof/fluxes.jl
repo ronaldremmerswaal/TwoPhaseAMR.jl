@@ -173,17 +173,6 @@ function _compute_directional_wy_fluxes!(
     return work
 end
 
-"""
-    advect!(interface, velocity, dt, work::WYAdvectionWorkspace;
-            scalars=(), sweep_order=(1,2))
-
-Directionally split geometric Weymouth--Yue transport with a frozen `c > 1/2`
-indicator and reconstruction between sweeps. Phase scalars use these exact
-volume fluxes and upwind phase concentrations. Their dilation concentrations
-are frozen for the whole step, so dilation cancels for solenoidal velocity.
-Fractions within `interface.fraction_floor` of either pure phase are snapped to
-that phase; larger bound violations raise errors.
-"""
 function _validate_phase_momentum!(args...)
     throw(
         ArgumentError(
@@ -269,6 +258,7 @@ function _advect_wy!(
         reset_diagnostics = true,
         check_timestep = true,
         initial_geometry_prepared = false,
+        indicator_prepared = false,
         amr_interface_scheme =
             default_amr_interface_scheme(scheme),
         phase_interface_scheme = CTU()
@@ -294,6 +284,13 @@ function _advect_wy!(
     amr_interface_scheme = _canonical_staggered_scheme(amr_interface_scheme)
     _validate_amr_interface_scheme(scheme, amr_interface_scheme)
     _validate_phase_interface_scheme(phase_interface_scheme)
+    symmetric = scheme isa SymmetryPreserving
+    scheme isa SymmetryPreserving{4} &&
+        throw(ArgumentError("SymmetryPreserving(; order=4) requires FluxMimeticProjection"))
+    # The implicit scheme is a momentum equation, not an interpolant.
+    # Passive quantities retain their own ordinary split update.
+    scalar_scheme = symmetric ? LaxWendroff() : scheme
+    scalar_interface = symmetric ? default_amr_interface_scheme(scalar_scheme) : amr_interface_scheme
     for k in eachindex(scalars), j in firstindex(scalars):(k - 1)
         scalars[j].liquid === scalars[k].liquid &&
             throw(ArgumentError("each scalar may only be advanced once"))
@@ -304,6 +301,9 @@ function _advect_wy!(
         _validate_phase_momentum!(
             momentum, momentum_source, momentum_workspace, field, T,
         )
+        symmetric || _prepare_momentum_advection!(momentum_workspace, momentum_source)
+    elseif symmetric
+        throw(ArgumentError("SymmetryPreserving() requires a momentum destination"))
     elseif !isnothing(density)||!isnothing(momentum_workspace)
         throw(ArgumentError("density and momentum_workspace require a momentum destination"))
     end
@@ -313,8 +313,9 @@ function _advect_wy!(
     initial_geometry_prepared || reconstruct!(field)
     geometry = field.geometry
     face_sources = map(_phase_face_sources, staggered_scalars)
-    momentum_sources = isnothing(momentum) ? nothing :
-        _phase_momentum_sources(momentum_workspace)
+    symmetric && _capture_symmetric_momentum!(momentum_workspace, momentum_source, density)
+    split_momentum = !isnothing(momentum) && !symmetric
+    momentum_sources = split_momentum ? _phase_momentum_sources(momentum_workspace) : nothing
     mesh = field.mesh
     nx, ny = mesh.block_size
     halo = mesh.halo
@@ -325,7 +326,7 @@ function _advect_wy!(
         gas_carrier = @inbounds work.gas_carrier.blocks[b]
         @inbounds for j in first_j:last_j, i in 1:nx
             ii, jj = i + halo, j + halo
-            indicator[ii, jj] = fraction[ii, jj] > 0.5
+            indicator_prepared || (indicator[ii, jj] = fraction[ii, jj] > 0.5)
             gas_carrier[ii, jj] = one(T) - fraction[ii, jj]
         end
     end
@@ -481,8 +482,8 @@ function _advect_wy!(
                             cm, cp, nm, np,
                             flux, vm, vp,
                             mesh.blocks[face.minus.block].key.level ==
-                                mesh.blocks[face.plus.block].key.level ? scheme :
-                                amr_interface_scheme,
+                                mesh.blocks[face.plus.block].key.level ? scalar_scheme :
+                                scalar_interface,
                             flux >= 0 ?
                                 _phase_upstream_value(
                                     values, face.minus, axis, -1
@@ -538,11 +539,11 @@ function _advect_wy!(
         for k in eachindex(staggered_scalars)
             _advect_phase_faces!(
                 staggered_scalars[k], work, axis, face_sources[k],
-                work.ctu_threshold, scheme,
-                amr_interface_scheme, phase_interface_scheme,
+                work.ctu_threshold, scalar_scheme,
+                scalar_interface, phase_interface_scheme,
             )
         end
-        isnothing(momentum) || _advect_phase_momentum!(
+        split_momentum && _advect_phase_momentum!(
             momentum_workspace, work, field, axis, momentum_sources,
             density, scheme, amr_interface_scheme, phase_interface_scheme,
         )
@@ -591,12 +592,27 @@ function _advect_wy!(
             q.fraction, field.conditional_fraction, field.geometry,
         )
     end
+    symmetric && _advance_symmetric_momentum!(momentum_workspace, work, density)
     isnothing(momentum) ||
         _finish_phase_momentum!(momentum, momentum_workspace)
     _update_phase_flux_diagnostics!(work)
     return field
 end
 
+"""
+    advect!(interface, velocity, dt, work::WYAdvectionWorkspace;
+            scalars=(), sweep_order=(1,2))
+
+Directionally split geometric Weymouth--Yue transport with a frozen `c > 1/2`
+indicator and reconstruction between sweeps. Phase scalars use these exact
+volume fluxes and upwind interface concentrations. Their dilation concentrations
+are frozen for the whole step, so dilation cancels for solenoidal velocity.
+Fractions within `interface.fraction_floor` of either pure phase are snapped to
+that phase; larger bound violations raise errors.
+`scheme=SymmetryPreserving()` requires a `momentum` destination and solves
+its update after both sweeps. Passive `scalars` and `staggered_scalars`
+then use the standard `LaxWendroff()` / `MonotonizedCentral()` choices.
+"""
 function advect!(
         field::InterfaceField{T}, velocity::FaceVelocity, dt,
         work::WYAdvectionWorkspace{T}; kwargs...,

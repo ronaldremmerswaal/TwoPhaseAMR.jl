@@ -15,12 +15,23 @@ struct Method
     projection::Union{Nothing, AbstractTwoVelocityProjection}
 end
 
-const METHODS = [
+const DEFAULT_METHODS = [
     Method(:cmdgfm, "CMDGFM-L", CMDGFMProjection()),
     Method(:cmdgfm_constant, "CMDGFM-C", CMDGFMProjection(jump_inference = ConstantJumpInference())),
     Method(:mimetic, "MM", MimeticProjection()),
     Method(:one_velocity, "1-vel", nothing),
 ]
+
+const METHODS = [
+    DEFAULT_METHODS...,
+    Method(:flux_mimetic, "Flux MM", FluxMimeticProjection()),
+    Method(:geometric_mimetic, "Geometric MM", GeometricMimeticProjection()),
+]
+
+aperture_only(m) = m isa Method && m.projection isa TP.AbstractApertureProjection
+const APERTURE_NOTE = "Flux MM and Geometric MM measure only positive-aperture velocities. " *
+    "Tier 1 paired errors require both apertures > 1e-12; dry/slaved metrics are not applicable. " *
+    "These results are not directly comparable to full-support errors."
 
 method(name::Symbol) = only(m for m in METHODS if m.name === name)
 two_velocity(m::Method) = !isnothing(m.projection)
@@ -29,12 +40,8 @@ velocity_model(m::Method) = two_velocity(m) ?
 
 """Projection solver and workspace of a two-velocity method on `interface`."""
 function projection_solver(m::Method, interface, density)
-    if m.projection isa MimeticProjection
-        solver = MimeticProjectionSolver(interface; density)
-        return solver, MimeticProjectionWorkspace(solver)
-    end
-    solver = CMDGFMProjectionSolver(interface; density, jump_inference = m.projection.jump_inference)
-    return solver, CMDGFMProjectionWorkspace(solver)
+    solver = TP._two_velocity_projection_solver(m.projection, interface, density)
+    return solver, TP._two_velocity_projection_workspace(solver)
 end
 
 """Projection tolerance (on `Δt max|div u_mix|`) and iteration limit of the
@@ -288,6 +295,7 @@ function write_markdown(path, suite::Suite)
             io, "Julia ", meta["julia_version"], ", ", meta["threads"], " thread(s), revision ",
             meta["revision"], meta["perturbed"] ? " (PERTURBED)" : "", ".\n",
         )
+        any(aperture_only, suite.methods) && println(io, APERTURE_NOTE, "\n")
         for tier in sort(unique(m.tier for m in suite.metrics))
             println(io, "## Tier $tier\n")
             summary(io, suite.metrics, tier)

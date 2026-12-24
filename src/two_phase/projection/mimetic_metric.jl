@@ -347,12 +347,14 @@ the minority phase). It is kept if `0 ⪯ G^l ⪯ F` there; otherwise it moves
 along the line into the admissible interval (`_mimetic_admissible_point`,
 with the margin `cap`, by default that of a cell of the finest level). For
 `η = 0` the tensors do not depend on `x*`; the point satisfies the kernel
-condition instead (`_mimetic_kernel_point`). A point more than `1.5h` from
-the centre is replaced by the data mean (the cell is then defective).
+condition instead (`_mimetic_kernel_point`). Replace a point more than
+`1.5h` from the centre by the data mean if there is no admissible interval.
+With `require_local`, also reject distant admissible points: the wet metric
+uses the inverse Gram tensor to reconstruct a local velocity.
 """
 function _mimetic_pressure_point(
         segments::AbstractVector{_MimeticSegment{T}}, cap = T(_MIMETIC_POINT_MARGIN),
-        fluid = nothing,
+        fluid = nothing; require_local = false
     ) where {T}
     ex = ey = sx = sy = zero(T)
     m11 = m12 = m21 = m22 = zero(T)
@@ -400,7 +402,7 @@ function _mimetic_pressure_point(
         xs, ys = _mimetic_kernel_point(segments, m11, (m12 + m21) / 2, m22, xr, yr, fluid)
         admissible = false
     end
-    !admissible && hypot(xs, ys) > T(1.5) && ((xs, ys) = (xr, yr))
+    (require_local || !admissible) && hypot(xs, ys) > T(1.5) && ((xs, ys) = (xr, yr))
     return xs, ys, ex, ey
 end
 

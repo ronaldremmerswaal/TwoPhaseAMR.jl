@@ -47,7 +47,7 @@ export InstabilityRefinementIndicator
 export AbstractSurfaceTensionMethod, CSF, CGFM
 export surface_tension!, gravity!, mixture_density
 export VariableStaggeredDiffusionOperator, dynamic_viscosity
-export AbstractStaggeredAdvectionScheme, Upwind, Centred, LaxWendroff
+export AbstractStaggeredAdvectionScheme, Upwind, Centred, LaxWendroff, SymmetryPreserving
 export Fromm, Minmod, MonotonizedCentral, VanLeer, Superbee
 export default_amr_interface_scheme
 export StaggeredAdvectionWorkspace, StaggeredVelocityAdvectionWorkspace
@@ -62,7 +62,7 @@ export LinearSolverOptions, MultigridOptions
 export AdvectionOptions, NavierStokesOptions, Adaptivity
 export CTU, CTU2
 export SinglePhase, TwoPhase, SurfaceTension
-export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag
+export AbstractVelocityModel, OneVelocityModel, TwoVelocityModel, InterphaseDrag, ShearLayer
 export NavierStokesSystem
 export NavierStokesWorkspace, step!, simulate!
 export FlowSimulation
@@ -96,6 +96,7 @@ export AbstractJumpInference, ConstantJumpInference, LinearJumpInference
 export CMDGFMProjectionStats, cmdgfm_gradient!, cmdgfm_jump_interpolant
 export MimeticProjection
 export MimeticProjectionSolver, MimeticProjectionWorkspace, MimeticProjectionStats
+export FluxMimeticProjection, GeometricMimeticProjection, ApertureProjectionStats
 export PhysicalDimension, DiagnosticInfo, diagnostic_info
 export DiagnosticGroup, diagnostic_groups, diagnostic_names
 export AbstractObserver, NoObserver, StepInfo, observe!, stop_requested
@@ -197,6 +198,8 @@ include("two_phase/two_velocity/momentum_workspace.jl")
 include("two_phase/two_velocity/velocity_fields.jl")
 include("two_phase/two_velocity/interface_transport.jl")
 include("two_phase/two_velocity/transport_geometry.jl")
+# two_phase
+include("two_phase/symmetry_preserving.jl")
 # two_phase/projection
 include("two_phase/projection/methods.jl")
 include("two_phase/projection/common.jl")
@@ -204,6 +207,11 @@ include("two_phase/projection/cmdgfm_cache.jl")
 include("two_phase/projection/cmdgfm_projection.jl")
 include("two_phase/projection/mimetic_metric.jl")
 include("two_phase/projection/mimetic_projection.jl")
+include("two_phase/projection/wet_geometry.jl")
+include("two_phase/projection/wet_transport.jl")
+include("two_phase/projection/wet_projection.jl")
+include("two_phase/projection/bent_cut.jl")
+include("two_phase/projection/geometric_metric.jl")
 # two_phase
 include("two_phase/forces.jl")
 # single_phase
@@ -228,6 +236,12 @@ include("two_phase/diffusion/variable_diffusion_solver.jl")
 include("two_phase/model.jl")
 # two_phase/two_velocity
 include("two_phase/two_velocity/flow_workspace.jl")
+include("two_phase/two_velocity/aperture_circulation.jl")
+include("two_phase/two_velocity/aperture_scalars.jl")
+include("two_phase/two_velocity/shear_layer_stress.jl")
+include("two_phase/two_velocity/shear_layer.jl")
+include("two_phase/two_velocity/aperture_solvers.jl")
+include("two_phase/two_velocity/aperture_workspace.jl")
 # simulation
 include("simulation/state.jl")
 # simulation/diagnostics
@@ -265,6 +279,8 @@ include("single_phase/stepping.jl")
 include("two_phase/stepping.jl")
 # two_phase/two_velocity
 include("two_phase/two_velocity/stepping.jl")
+include("two_phase/two_velocity/aperture_sources.jl")
+include("two_phase/two_velocity/aperture_stepping.jl")
 # navier_stokes
 include("navier_stokes/independent_step.jl")
 include("navier_stokes/flow_simulation.jl")

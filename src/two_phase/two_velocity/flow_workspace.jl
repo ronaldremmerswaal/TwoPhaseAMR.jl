@@ -32,7 +32,7 @@ function _two_velocity_flow_workspace(
     solver = _two_velocity_projection_solver(
         model.pressure_projection, field, model.density,
     )
-    projection_workspace = _two_velocity_projection_workspace(solver)
+    projection_workspace = _two_velocity_projection_workspace(solver, model)
     return TwoVelocityFlowWorkspace(
         advection, momentum, old_velocity, convected,
         mixture_velocity, diffused_mixture, solver,
@@ -50,6 +50,7 @@ _two_velocity_projection_solver(projection::CMDGFMProjection, field, density) =
 _two_velocity_projection_solver(projection::MimeticProjection, field, density) =
     MimeticProjectionSolver(field; density)
 
+_two_velocity_projection_workspace(solver, model) = _two_velocity_projection_workspace(solver)
 _two_velocity_projection_workspace(solver::CMDGFMProjectionSolver) =
     CMDGFMProjectionWorkspace(solver)
 _two_velocity_projection_workspace(solver::MimeticProjectionSolver) =
@@ -79,8 +80,21 @@ function _reconfigure_two_velocity_flow_workspace(state, model, advection)
         _resize_zero_velocity!(velocity, mesh)
     end
     work = state.projection_workspace
-    _resize_face_field!(work.liquid_fraction_x, mesh)
-    _resize_face_field!(work.liquid_fraction_y, mesh)
+    if model.pressure_projection isa FluxMimeticProjection
+        # The transfer has already assembled and populated the new wet slots.
+        for carrier in work.carrier
+            _resize_zero_velocity!(carrier, mesh)
+        end
+        isnothing(work.sliding) || (work.sliding = SlidingPhases(work.carrier, mesh))
+        work.circulation = _ApertureCirculation(mesh)
+        # A standalone AMR workspace can transfer the public pair without
+        # sharing this solver cache. Its next gather still needs the new size.
+        resize!(work.values, 2length(mesh.faces))
+        work.start = work.values
+    else
+        _resize_face_field!(work.liquid_fraction_x, mesh)
+        _resize_face_field!(work.liquid_fraction_y, mesh)
+    end
     if state.projection_solver isa CMDGFMProjectionSolver
         for velocity in (
                 work.pressure_gradient, work.base_gradient,
@@ -157,6 +171,8 @@ function _project_two_velocity!(
     )
 end
 
+
+include("aperture_transfer.jl")
 
 """Restore the two-phase incompressibility constraint after an AMR transfer."""
 function _project_regridded_two_velocity!(
