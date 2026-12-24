@@ -158,7 +158,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer
             (old.s.apertures[j] > 0 || new.s.apertures[j] > 0) && push!(slots, j)
         end
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
-        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs)
+        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs; layered = !isnothing(layer))
         isnothing(layer) || layer(rhs, work.columns)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
@@ -227,7 +227,7 @@ function _aperture_step!(
     phase.forward = !phase.forward
     op = _aperture_operator!(state)
     flux = (state.advection.liquid_flux, state.advection.gas_flux)
-    layer = layered ? (rhs, columns) -> _add_layer_momentum!(rhs, w.layer, old, op, columns, flux, model.density, dt) : nothing
+    layer = layered ? (rhs, columns) -> layer_transport!(rhs, w.layer, old, op, flux, model.density, dt, columns) : nothing
     v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit; layer)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
@@ -239,14 +239,6 @@ function _aperture_step!(
         _aperture_sources!(v, op, model, phase, dt, unresolved, w.solvers, cycle_limit)
     enforce_no_permeation!(velocity)
     return _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, dt, tolerance, cycle_limit)
-end
-
-# What the layers add to the central transport of momentum from `old` to `new`.
-function _add_layer_momentum!(rhs, layer, old, new, columns, flux, density, dt)
-    impulse = shear_layer_impulse!(layer, old.s, flux, density, dt, columns.mid_t, old.metric.M, new.metric.M)
-    # the map with the cells that a flux only passes through, as the transport has it
-    mul!(rhs, columns.mid_t, impulse, 1.0, 1.0)
-    return layer_stabilisation!(rhs, layer, old.s, old.metric, new.metric, new.s.Q)
 end
 
 # Stress of the layers of the new interface, then the forces. Transport and stress

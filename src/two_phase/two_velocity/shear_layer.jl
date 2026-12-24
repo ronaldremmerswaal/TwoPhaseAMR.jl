@@ -84,13 +84,15 @@ mutable struct ShearLayerWorkspace
     velocity::Vector{Float64}       # Q u
     impulse::Vector{Float64}        # cell-phase momentum of the correction fluxes
     ends::NTuple{2, Vector{Float64}} # layer velocity of the slots at the start and the end
+    carried::Vector{Float64}        # velocity of one layer on the slots as the transport takes it
+    seen::Vector{Int}               # the fit for which it has been computed
     cellwise::Vector{Float64}       # Q x, for the stabilisation
     stress::LayerStress
 end
 ShearLayerWorkspace() = ShearLayerWorkspace(
     ShearLayerFit[], ShearLayerTrace[], ShearLayerTrace[], Float64[], Float64[], (Int[], Int[]), zeros(Int, 0, 0),
     Float64[], Float64[], Int8[], (_LayerData(), _LayerData()), spzeros(0, 0), Int[], Float64[],
-    Float64[], (Float64[], Float64[]), Float64[], LayerStress()
+    Float64[], (Float64[], Float64[]), Float64[], Int[], Float64[], LayerStress()
 )
 
 # ---------------------------------------------------------------- profile
@@ -172,15 +174,17 @@ const _LAYER_COVERAGE = 0.19
     return z <= 1 ? 1.0 : z >= 2.5 ? 0.0 : cospi((z - 1) / 3)^2
 end
 """
-Weight of the momentum flux of a layer in the distance from the segment (in cells),
-zero where the search for its cells ends. On an inclined mesh the fluxes of a straight
-layer balance in a cell between faces at different distances: they must not fade
-where the layer still varies.
+Weight of a layer in the distance from the segment (in cells), zero where the search for its
+cells ends. The fluxes of a straight layer balance in a cell between faces at different
+distances, and beyond this weight they are those of the mesh. The difference between the two
+acts as a force where the weight changes: it must not fade where the layer still varies on
+the scale of a cell, and then slowly, over about the thickness of the layers for which it matters.
 """
 @inline function _layer_extent(z)
     z < 0 && return max(0.0, 1 + 2z)
-    return z <= 2.5 ? 1.0 : z >= 3.5 ? 0.0 : cospi((z - 2.5) / 2)^2
+    return z <= 2.5 ? 1.0 : z >= _LAYER_REACH ? 0.0 : cospi((z - 2.5) / (2 * (_LAYER_REACH - 2.5)))^2
 end
+const _LAYER_REACH = 5.5
 
 @inline _layer_offset(mesh, x, origin) = (
     _wrapped_delta(x[1] - origin[1], mesh.extent[1], mesh.periodic[1]),
@@ -314,7 +318,7 @@ function _layer_cells!(work, s, segment, seed, k)
                 ref = _layer_cell_ref(s.mesh, j)
                 x = _layer_offset(s.mesh, cellcenter(s.mesh, ref.block, ref.i, ref.j), point)
                 z = layer_distance(fit, p, x...)
-                -1.5h <= z <= 3.5h && abs(normal[2] * x[1] - normal[1] * x[2]) <= 2h || continue
+                -1.5h <= z <= _LAYER_REACH * h && abs(normal[2] * x[1] - normal[1] * x[2]) <= 2h || continue
                 work.stamp[j, p] = k
                 push!(cells, j)
             end
@@ -561,7 +565,7 @@ Fit the layer of every interface segment to the phase velocities `u` on the face
 slots of the wet geometry `s`. `work.fits`
 holds the layers, `work.traces` the wet face segments near them with normalised
 weights: a quantity of face slot `i` is the sum over its traces of
-`weight * value(fits[fit], za, zb)`. The weights fall to zero 3.5 cells from the
+`weight * value(fits[fit], za, zb)`. The weights fall to zero 5.5 cells from the
 interface. Without shear, viscosity or enough cells there is no layer.
 """
 function shear_layers!(work::ShearLayerWorkspace, wet, field, u, density, viscosity)
@@ -798,85 +802,142 @@ end
     return a0 > 0 ? v0 : v1, v1
 end
 
-"""
-    shear_layer_impulse!(work, s, flux, density, dt, mid_t, old, new) -> impulse
+# Velocity of the layer of `trace` in the cell of row `r`, at the times at which the transport
+# takes the velocities of the faces (`mid_t`: its reconstruction, transposed; `old`, `new`: the
+# inertia of the two ends).
+function _carried_layer!(work, s, trace, mid_t, r, old, new)
+    u = 0.0
+    for k in nzrange(mid_t, r)
+        slot = rowvals(mid_t)[k]
+        if work.seen[slot] != trace.fit
+            way = _layer_way(work, trace, cld(slot, length(s.mesh.faces)))
+            v0, v1 = _layer_end_values(s, work.fits[trace.fit], slot, way)
+            work.carried[slot] = _aperture_centred(old, new, slot) ? (v0 + v1) / 2 : v1
+            work.seen[slot] = trace.fit
+        end
+        u += nonzeros(mid_t)[k] * work.carried[slot]
+    end
+    return u
+end
 
-Momentum that the unresolved layers add to the central transport of the phase cells during
-`dt` (rows as `s.Q`), with the layers moving by `work.shift`. `flux[p]` are the phase
-volumes that cross the faces, `mid_t` the transposed map from the slot values of the
-transport to the cells, `old` and `new` the metrics of the two ends. Through a wet segment
-S with face normal n_f the exact momentum is
+# Layer velocities of all slots at the start and at the end of the step.
+function _layer_ends!(work, s)
+    n = length(s.mesh.faces)
+    start, finish = work.ends
+    fill!(resize!(start, 2n), 0.0)
+    fill!(resize!(finish, 2n), 0.0)
+    for traces in (work.traces, work.dry), trace in traces
+        v0, v1 = _layer_end_values(s, work.fits[trace.fit], trace.slot, _layer_way(work, trace, cld(trace.slot, n)))
+        start[trace.slot] += trace.weight * v0
+        finish[trace.slot] += trace.weight * v1
+    end
+    return start, finish
+end
+
+"""
+    layer_transport!(rhs, work, old, new, flux, density, dt, columns) -> rhs
+
+Add the momentum that the layers have beyond the transport by the mesh from `old` to `new`,
+with the layers moving by `work.shift`: `shear_layer_impulse!` and `layer_motion!`. `flux[p]`
+are the phase volumes that cross the faces, `columns` the maps of the transport.
+"""
+function layer_transport!(rhs, work::ShearLayerWorkspace, old, new, flux, density, dt, columns)
+    s = _layer_geometry(old.s, work.flags)
+    _layer_ends!(work, s)
+    impulse = shear_layer_impulse!(work, s, flux, density, dt, columns, old.metric, new.metric)
+    # the map with the cells that a flux only passes through, as the transport has it
+    mul!(rhs, columns.mid_t, impulse, 1.0, 1.0)
+    return layer_motion!(rhs, work, s, old.metric, new.metric, new.s.Q, columns)
+end
+
+"""
+    shear_layer_impulse!(work, s, flux, density, dt, columns, old, new) -> impulse
+
+Momentum that the layers add to the transport by the mesh, per cell row. Through a wet
+segment S with face normal n_f the exact momentum is
 
   rho int_S u (u . n_f) = rho (Phi <u>_S + |S| (t . n_f) var_S(u) t),
 
-both with the layer at the middle of the step, while central transport carries
-Phi (P_i + P_j) / 2 with the cell velocities P of the layer as the transport sees them. The
-cell velocity of the reconstruction differs from the mean over the cell by the first
-moments of the flows through the faces, `int (s - s_mid) u . n_f ds` along the face: their
-change is a flux as well. With the residual of the fit averaged centrally, the difference
+both with the layer at the middle of the step, while the mesh carries the velocities that the
+layer has in the cells of `WetTransport.carried`. Phi contains the flow of the layer at the start of
+the step. What it gains until the middle closes around every cell part and moves no volume,
+but it carries the velocity on the face. The cell velocity of the reconstruction differs from
+the mean over the cell by the first moments of the flows through the faces,
+`int (s - s_mid) u . n_f ds` along the face: their change is a flux as well. The difference
 is a flux of the layer alone. It is conservative, Galilean invariant and zero without shear.
 """
-function shear_layer_impulse!(work::ShearLayerWorkspace, wet, flux, density, dt, mid_t, old, new)
-    s = _layer_geometry(wet, work.flags)
-    impulse = fill!(resize!(work.impulse, size(s.Q, 1)), 0.0)
+function shear_layer_impulse!(work::ShearLayerWorkspace, s, flux, density, dt, columns, old, new)
+    (; mid_t, full) = columns
     n = length(s.mesh.faces)
+    impulse = fill!(resize!(work.impulse, size(mid_t, 2)), 0.0)
+    fill!(resize!(work.seen, 2n), 0)
+    resize!(work.carried, 2n)
     for traces in (work.traces, work.dry), trace in traces
         fit = work.fits[trace.fit]
         f, p = mod1(trace.slot, n), cld(trace.slot, n)
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
-        axis = s.mesh.faces[f].axis
+        axis, a = s.mesh.faces[f].axis, s.apertures[trace.slot]
         d = _layer_way(work, trace, p)
         tangent = layer_tangent(fit)
         F = flux[p][f] * density[p]
         za, zb, share = layer_moved(s, fit, trace.slot, d / 2)
         mean = layer_excess(fit, p, za, zb)
-        stress = dt * density[p] * share * s.topology.area[f] * tangent[axis] * layer_variance(fit, p, za, zb)
+        gained = share * mean - (a > 0 ? a * layer_excess(fit, p, trace.za, trace.zb) : 0.0)
+        stress = dt * density[p] * s.topology.area[f] * tangent[axis] * (share * layer_variance(fit, p, za, zb) + gained * mean)
         za1, zb1, share1 = layer_moved(s, fit, trace.slot, d)
-        before = s.apertures[trace.slot] > 0 ?
-            _layer_moment(s, fit, trace.slot, trace.za, trace.zb, s.apertures[trace.slot]) : 0.0
+        before = a > 0 ? _layer_moment(s, fit, trace.slot, trace.za, trace.zb, a) : 0.0
         moment = density[p] * ((share1 > 0 ? _layer_moment(s, fit, trace.slot, za1, zb1, share1) : 0.0) - before)
         for e in 1:2
             rows = _aperture_row(i, p, e), _aperture_row(j, p, e)
             # A flux moves momentum between two cells that the transport sees.
             any(r -> isempty(nzrange(mid_t, r)), rows) && continue
-            central = 0.0
-            for r in rows, k in nzrange(mid_t, r)
-                slot = rowvals(mid_t)[k]
-                v0, v1 = _layer_end_values(s, fit, slot, d)
-                theta = _aperture_centred(old, new, slot) ? 0.5 : 1.0
-                central += nonzeros(mid_t)[k] * (theta * v1 + (1 - theta) * v0) / 2
+            m = (F * mean + stress) * tangent[e] + (e == 3 - axis ? moment : 0.0)
+            for (r, x) in WetTransport.carried(s, full, flux, f, p, e)
+                iszero(x) || (m -= x * _carried_layer!(work, s, trace, mid_t, r, old.M, new.M))
             end
-            m = trace.weight * (F * (mean * tangent[e] - central) + stress * tangent[e] + (e == 3 - axis ? moment : 0.0))
-            impulse[rows[1]] -= m
-            impulse[rows[2]] += m
+            impulse[rows[1]] -= trace.weight * m
+            impulse[rows[2]] += trace.weight * m
         end
     end
     return impulse
 end
 
 """
-    layer_stabilisation!(rhs, work, wet, old_metric, new_metric, new_Q) -> rhs
+    layer_motion!(rhs, work, s, old, new, new_Q, columns) -> rhs
 
-The metric is `M = Q' m Q + R`. The stabilisation `R` acts on the part of the face data
-that the cell velocities do not carry, and the face means of an inclined layer have such
-a part. Its change with the moving layer is no transport of momentum: add it to `rhs`.
-`R` annihilates uniform velocities, so this does not change the momentum of a phase.
+Two changes of the momentum of the faces that a moving layer makes without a flux.
+
+The metric is `M = Q' m Q + R`. The stabilisation `R` acts on the unseen part of the face data,
+and the face means of an inclined layer have such a part. It changes with the moving layer.
+
+Where the wet parts change, so does the reconstruction, from Q0 to Q1. Tested with a velocity
+v, the momentum of a cell changes by `(m1 P1 - m0 P0) . (Q0 + Q1) v / 2` plus
+`(m0 P0 + m1 P1) / 2 . (Q1 - Q0) v`. The first is the balance of the fluxes. For the second the
+transport takes the velocities at the end of the step on both cuts, which for a layer that moves
+is wrong by half its change during the step.
+
+Both vanish for uniform velocities: the momentum of a phase does not change.
 """
-function layer_stabilisation!(rhs, work::ShearLayerWorkspace, wet, old_metric, new_metric, new_Q)
-    s = _layer_geometry(wet, work.flags)
-    n = length(s.mesh.faces)
+function layer_motion!(rhs, work::ShearLayerWorkspace, s, old, new, new_Q, columns)
     start, finish = work.ends
-    fill!(resize!(start, 2n), 0.0); fill!(resize!(finish, 2n), 0.0)
-    for traces in (work.traces, work.dry), trace in traces
-        v0, v1 = _layer_end_values(s, work.fits[trace.fit], trace.slot, _layer_way(work, trace, cld(trace.slot, n)))
-        start[trace.slot] += trace.weight * v0
-        finish[trace.slot] += trace.weight * v1
+    (; mid_t, change_t) = columns
+    row(A, r, x) = sum(k -> nonzeros(A)[k] * x[rowvals(A)[k]], nzrange(A, r); init = 0.0)
+    for r in axes(change_t, 2)
+        isempty(nzrange(change_t, r)) && continue
+        m0, m1 = old.mass[r], new.mass[r]
+        middle, turned = row(mid_t, r, finish), row(change_t, r, finish)
+        P0 = row(mid_t, r, start) - row(change_t, r, start) / 2
+        P1 = middle + turned / 2
+        late = (m0 + m1) / 2 * middle + (m1 - m0) / 8 * turned      # what the transport takes
+        for k in nzrange(change_t, r)
+            rhs[rowvals(change_t)[k]] += nonzeros(change_t)[k] * ((m0 * P0 + m1 * P1) / 2 - late)
+        end
     end
     # R_new finish / 2 + R_old (finish / 2 - start)
     finish ./= 2
     start .= finish .- start
-    _add_stabilisation!(rhs, work, new_metric, new_Q, finish)
-    return _add_stabilisation!(rhs, work, old_metric, s.Q, start)
+    _add_stabilisation!(rhs, work, new, new_Q, finish)
+    return _add_stabilisation!(rhs, work, old, s.Q, start)
 end
 
 "Add `R x` to `rhs`."
@@ -893,7 +954,7 @@ end
 What the stress does not tell of layers that grow by viscosity during `dt`. It is the exact
 force on every cell part, but the face velocities of an inclined layer have more than their
 cell velocities: the first moments that the reconstruction leaves out
-(`shear_layer_impulse!`) and the part that the stabilisation sees (`layer_stabilisation!`).
+(`shear_layer_impulse!`) and the part that the stabilisation sees (`layer_motion!`).
 Both change with the thickness of the layer. Without them the stress would drive the faces
 of a flat layer at rest across the interface. The stress of the mesh acts on the faces
 themselves: the terms fade with the share of the layer in the stress (`work.stress`).

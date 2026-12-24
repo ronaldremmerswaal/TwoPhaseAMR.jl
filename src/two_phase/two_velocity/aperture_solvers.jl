@@ -13,12 +13,13 @@ mutable struct _WetColumns
     touched::Vector{Int}
     stamp::Vector{Int}
     values::Vector{Float64}
+    full::Matrix{Bool}                          # with layers: the full cells of either phase
 end
 
 _WetColumns() = _WetColumns(
     spzeros(0, 0), spzeros(0, 0), spzeros(0, 0),
     spzeros(0, 0), spzeros(0, 0), spzeros(0, 0), Float64[], WetGeometry.SparseScratch(),
-    Int[], Int[], Int[], Int[], Float64[]
+    Int[], Int[], Int[], Int[], Float64[], Matrix{Bool}(undef, 0, 0)
 )
 
 @inline function _wet_add_column!(w, j, A, col, scale)
@@ -38,9 +39,9 @@ end
 # Fuse the products of WetTransport.transport with midpoint elimination and
 # restriction. Flux has no auxiliary T modes. The two skew terms are applied
 # as column updates in the same fixed liquid/gas order as the inertia.
-function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs)
+function _wet_transport_matrix!(w, slots, old, new, flux, u, rhs; layered = false)
     p, q = old.metric, new.metric
-    K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w)
+    K, source, mid, change = WetTransport.transport_maps(old.s, new.s, p, q, flux, w; layered)
     w.mid_t = _cmdgfm_transpose!(w.mid_t, mid, w.cursors)
     w.change_t = _cmdgfm_transpose!(w.change_t, change, w.cursors)
     n = length(slots)

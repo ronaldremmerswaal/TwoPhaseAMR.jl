@@ -321,23 +321,41 @@ function _cell_momentum(op, u)
     ]
 end
 
-# A flat layer carried several cells across the grid without viscosity: aligned and thinner
-# than the cells, and inclined and a cell thick.
+# A flat layer without viscosity is carried exactly: its interface, its profile and the momentum
+# of its cells move as one. Thinner than the cells, a cell thick, thin and crossing the faces
+# that its interface cuts, and with a good part of its profile on the mesh alone.
 @testset "shear layer: a carried flat layer keeps its momentum" begin
-    frame = (0.7, 0.3)
-    for (p, q, D, bound) in ((0, 1, 0.25, 5.0e-3), (1, 1, 1.0, 1.5e-2))
-        stripes(at) = Stripes(; p, q, offset = at, D = (D, D) ./ 16, frame, viscosity = (1.0e-9, 1.0e-9))
-        s = _stripe_flow(stripes(0.3))
+    for (p, q, D, frame, n, steps, bound) in (
+            (0, 1, 0.25, (0.7, 0.3), 16, 40, 2.0e-3), (1, 1, 1.0, (0.7, 0.3), 16, 40, 2.0e-3),
+            (1, 1, 0.5, (-0.2, 0.2), 32, 2, 2.0e-3), (0, 1, 3.0, (0.0, 0.3), 32, 2, 4.0e-3),
+        )
+        stripes(at) = Stripes(; p, q, offset = at, D = (D, D) ./ n, frame, viscosity = (1.0e-9, 1.0e-9))
+        s = _stripe_flow(stripes(0.3); N = n)
         dt = 0.2s.h
-        for _ in 1:40
+        for _ in 1:steps
             step!(s.flow, dt; max_cycles = 500)
         end
-        exact = _stripe_flow(stripes(0.3 + (q * frame[2] - p * frame[1]) * 40dt / s.h))
+        exact = _stripe_flow(stripes(0.3 + (q * frame[2] - p * frame[1]) * steps * dt / s.h); N = n)
         op = SL._aperture_operator!(s.state)
         u = SL._aperture_gather!(zeros(length(exact.u)), op, s.flow.velocity)
-        # largest error in a cell, per cell area and velocity jump
-        @test maximum(abs, _cell_momentum(op, u) - _cell_momentum(exact.op, exact.u)) < bound * s.h^2
+        # largest error in a cell, per cell area, velocity jump and time
+        error = maximum(abs, _cell_momentum(op, u) - _cell_momentum(exact.op, exact.u))
+        @test error < bound * steps * dt * s.h^2
     end
+end
+
+# Whatever volumes cross the faces, what the mesh carries of the velocities keeps the kinetic
+# energy and leaves a uniform velocity as it is.
+@testset "shear layer: the transport by the mesh keeps the energy" for refined in (false, true)
+    s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, D = (0.2, 0.2), wave = 1.0); refined).op.s
+    random, n = MersenneTwister(1), length(s.mesh.faces)
+    flux = ntuple(p -> [s.apertures[f + (p - 1) * n] > 0 ? randn(random) : 0.0 for f in 1:n], 2)
+    work = SL._WetColumns()
+    full = SL.WetTransport.full_cells!(work.full, s, s)
+    @test any(full)
+    K, out = SL.WetTransport.carried_flux(s, full, flux, work)
+    @test maximum(abs, K + K') < 1.0e-14
+    @test K * ones(size(K, 2)) ≈ out ./ 2
 end
 
 @testset "shear layer: phases that move alike are transported by the sweeps" begin
