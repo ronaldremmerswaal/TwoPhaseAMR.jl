@@ -545,8 +545,19 @@ end
             amr_interface_scheme = interface_scheme
         )
         TP._phase_face_average!(q.fraction, f.fraction)
-        liquid_bulk = findall(==(1), q.fraction.interior)
-        gas_bulk = findall(iszero, q.fraction.interior)
+        # A phase moves as without interface in control volumes that are full of it, unless volumes
+        # pass between them and a cut one, as at a level transition: these depend on its content.
+        fraction = q.fraction.interior
+        function bulk(full)
+            alone = fraction .== full
+            for face in q.workspace.schedule.faces
+                face.axis == 2 && max(face.minus, face.plus) <= length(alone) || continue
+                alone[face.minus] &= fraction[face.plus] == full
+                alone[face.plus] &= fraction[face.minus] == full
+            end
+            return findall(alone)
+        end
+        liquid_bulk, gas_bulk = bulk(1), bulk(0)
         @test !isempty(liquid_bulk)
         @test !isempty(gas_bulk)
         @test q.liquid.interior[liquid_bulk] ≈
@@ -563,6 +574,44 @@ end
             @test minimum(q.gas.interior) >= 1.9 - 32eps()
             @test maximum(q.gas.interior) <= 2.1 + 32eps()
         end
+    end
+end
+@testset "Staggered fluxes do not amplify waves along a film" begin
+    # 0.6 cells thick and inside one row of cells. Lax-Wendroff with the Courant number of the
+    # whole control volume, 0.6 times that of the film, multiplies them by 1.01 per step.
+    for scheme in (LaxWendroff(), Fromm())
+        mesh = BlockTreeMesh(block_size = (16, 16))
+        interface = InterfaceField(mesh, (x, y) -> abs(y - 8.5 / 16) - 0.3 / 16; lipschitz = 1)
+        velocity = FaceVelocity(mesh, (x, y, t, axis) -> axis == 1 ? 1.0 : 0.0)
+        work, q = WYAdvectionWorkspace(interface), PhaseFaceScalar{1}(interface)
+        q.liquid.interior .= 2 .* rand(MersenneTwister(1), length(q.liquid.interior)) .- 1
+        film = findall(>(0), q.fraction.interior)
+        before = sum(abs2, q.liquid.interior[film])
+        for _ in 1:300
+            advect!(interface, velocity, 0.4 / 16, work; staggered_scalars = (q,), scheme)
+        end
+        @test sum(abs2, q.liquid.interior[film]) <= before
+    end
+end
+@testset "Staggered fluxes do not read values of an absent phase" begin
+    # A slab moves along its normal; behind each front the third value of a three-point scheme
+    # belongs to a control volume that holds nothing of the phase.
+    function carried(scheme, absent)
+        mesh = BlockTreeMesh(block_size = (16, 16))
+        interface = InterfaceField(mesh, (x, y) -> abs(x - 0.5) - 1.9 / 16; lipschitz = 1)
+        velocity = FaceVelocity(mesh, (x, y, t, axis) -> axis == 1 ? 1.0 : 0.0)
+        work = WYAdvectionWorkspace(interface)
+        q = PhaseFaceScalar{2}(interface; liquid = (x, y) -> sinpi(2x), gas = (x, y) -> 2 + cospi(4x))
+        q.liquid.interior[iszero.(q.fraction.interior)] .= absent
+        q.gas.interior[isone.(q.fraction.interior)] .= absent
+        for _ in 1:4
+            advect!(interface, velocity, 0.1 / 16, work; staggered_scalars = (q,), scheme)
+        end
+        TP._phase_face_average!(q.fraction, interface.fraction)
+        return [q.liquid.interior[q.fraction.interior .> 0]; q.gas.interior[q.fraction.interior .< 1]]
+    end
+    for scheme in (LaxWendroff(), Fromm(), MonotonizedCentral(), VanLeer())
+        @test carried(scheme, 1.0) ≈ carried(scheme, 1000.0) atol = 1.0e-10
     end
 end
 @testset "All centred flux interpolants in two-phase flow" begin

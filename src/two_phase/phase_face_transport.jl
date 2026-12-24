@@ -349,25 +349,28 @@ end
 ) =
     face.refinement_interface ? amr_interface_scheme : scheme
 
-@inline function _phase_bulk_state(face, schedule, values, volume, vm, vp, ::Upwind)
+# Third control volume whose value the bulk state reads, or zero.
+@inline _phase_upstream(face, forward, scheme) = 0
+@inline _phase_upstream(face, forward, ::AbstractThreePointFluxScheme) =
+    (forward ? face.minus_stencil : face.plus_stencil).upstream
+
+# State on a dual face through which `volume` passes; the upwind control volume holds `content`.
+@inline function _phase_bulk_state(face, values, volume, content, ::Upwind)
     return volume >= 0 ? values[face.minus] : values[face.plus]
 end
-@inline function _phase_bulk_state(face, schedule, values, volume, vm, vp, ::Centred)
+@inline function _phase_bulk_state(face, values, volume, content, ::Centred)
     return (values[face.minus] + values[face.plus]) / 2
 end
-@inline function _phase_bulk_state(
-        face, schedule, values, volume, vm, vp,
-        ::LaxWendroff
-    )
+@inline function _phase_bulk_state(face, values, volume, content, ::LaxWendroff)
     upwind, downwind = volume >= 0 ?
         (values[face.minus], values[face.plus]) :
         (values[face.plus], values[face.minus])
-    courant = abs(volume) / min(vm, vp)
+    # at most one, unless `ctu_threshold` is below the CFL number
+    courant = min(abs(volume) / content, one(volume))
     return upwind + (1 - courant) * (downwind - upwind) / 2
 end
 @inline function _phase_bulk_state(
-        face, schedule, values, volume, vm, vp,
-        scheme::AbstractThreePointFluxScheme
+        face, values, volume, content, scheme::AbstractThreePointFluxScheme,
     )
     positive = volume >= 0
     upwind, downwind = positive ?
@@ -375,10 +378,7 @@ end
         (values[face.plus], values[face.minus])
     stencil = positive ? face.minus_stencil : face.plus_stencil
     iszero(stencil.upstream) && return upwind
-    high_order = _phase_bulk_state(
-        face, schedule, values, volume, vm, vp,
-        LaxWendroff()
-    )
+    high_order = _phase_bulk_state(face, values, volume, content, LaxWendroff())
     upstream = @inbounds values[stencil.upstream]
     return _three_point_state(
         upwind, downwind, upstream, stencil.ratio_scale,
@@ -386,15 +386,25 @@ end
     )
 end
 
+"""
+Volume of phase `p` through a dual face, and what it adds to the values on both sides: the CTU flux
+next to the interface, the bulk flux of `scheme` where every control volume whose value it reads
+holds at least `ctu_threshold` of the phase (`old`, `new`: liquid fractions before and after the sweep).
+"""
 @inline function _phase_transport(
-        face, schedule, flux, mesh, values,
-        cm, cp, nm, np, ctu_threshold, scheme,
-        amr_interface_scheme, excess, flush,
+        ::Nothing, p, old, new, face, schedule, flux, mesh, values,
+        ctu_threshold, scheme, amr_interface_scheme, excess, flush,
     )
-    excess_minus = @inbounds excess[face.minus]
-    excess_plus = @inbounds excess[face.plus]
-    if min(nm, np) < ctu_threshold ||
-            excess_minus > zero(excess_minus) || excess_plus > zero(excess_plus)
+    minus, plus = face.minus, face.plus
+    share_minus = _phase_fraction(new, minus, p == 1)
+    share_plus = _phase_fraction(new, plus, p == 1)
+    volume = _phase_dual_flux(face, schedule, flux, mesh)
+    forward = volume >= 0
+    selected = _phase_connection_scheme(face, scheme, amr_interface_scheme)
+    upstream = _phase_upstream(face, forward, selected)
+    if min(share_minus, share_plus) < ctu_threshold ||
+            _lacks_phase(old, new, p, upstream, ctu_threshold) ||
+            @inbounds(excess[minus] > 0 || excess[plus] > 0)
         # For a split method, term-wise upwinding of the partial interpolated
         # volume fluxes is the corner-transport-upwind flux of
         # eq:momentum:ctu-exchange: upwinding the net volume plus a
@@ -408,14 +418,17 @@ end
             face, schedule, flux, mesh, values, excess, flush,
         )
     end
-    volume = _phase_dual_flux(face, schedule, flux, mesh)
-    vm = _phase_dual_volume(schedule, face.minus)
-    vp = _phase_dual_volume(schedule, face.plus)
-    selected = _phase_connection_scheme(face, scheme, amr_interface_scheme)
-    state = _phase_bulk_state(face, schedule, values, volume, vm, vp, selected)
-    return volume, volume * (values[face.minus] - state),
-        volume * (values[face.plus] - state)
+    # The Courant number of a phase is the part of its content that leaves. Relative to the whole
+    # control volume it is too small in a film, and Lax-Wendroff then amplifies waves along it.
+    content = (forward ? share_minus : share_plus) *
+        min(_phase_dual_volume(schedule, minus), _phase_dual_volume(schedule, plus))
+    state = _phase_bulk_state(face, values, volume, content, selected)
+    return volume, volume * (values[minus] - state), volume * (values[plus] - state)
 end
+
+# The value of a control volume without the phase means nothing.
+@inline _lacks_phase(old, new, p, f, threshold) = f > 0 &&
+    min(_phase_fraction(old, f, p == 1), _phase_fraction(new, f, p == 1)) < threshold
 
 function _phase_face_sources(q)
     _phase_face_average!(
@@ -498,19 +511,9 @@ function _advect_phase_faces_workspace!(
                 face_index = @inbounds workspace.dual_faces[pointer]
                 face = schedule.faces[face_index]
                 face.axis == axis || continue
-                m, p = face.minus, face.plus
-                cm = liquid ? liquid_fraction[m] :
-                    one(T) - liquid_fraction[m]
-                cp = liquid ? liquid_fraction[p] :
-                    one(T) - liquid_fraction[p]
-                nm = liquid ? predicted_liquid[m] :
-                    one(T) - predicted_liquid[m]
-                np = liquid ? predicted_liquid[p] :
-                    one(T) - predicted_liquid[p]
                 _, minus_difference, plus_difference = _phase_transport(
                     reconstruction, phase, liquid_fraction, predicted_liquid,
-                    face, schedule, flux, mesh, values,
-                    cm, cp, nm, np, ctu_threshold,
+                    face, schedule, flux, mesh, values, ctu_threshold,
                     scheme, amr_interface_scheme, excess, flush,
                 )
                 sign = @inbounds workspace.dual_signs[pointer]
