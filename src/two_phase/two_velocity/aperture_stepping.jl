@@ -126,8 +126,8 @@ end
         nonzeros(M)[first(old)] == nonzeros(N)[first(new)]
 end
 
-# `layer` adds the momentum of shear layers to the right hand side; their inertia has no
-# ties, and the slaving of the slivers merges the copies of a normal.
+# `layer` adds the momentum of shear layers to the right hand side; the slaving of their
+# slivers merges the copies of a normal.
 function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer = nothing)
     before, after = old.metric, new.metric
     flux = (wy.liquid_flux, wy.gas_flux)
@@ -169,7 +169,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer
         end
         if !isempty(slots)
             factor = isempty(band) ? nothing : lu(WetGeometry.restrict(A, band))
-            # Without the stock ties a part can weigh next to nothing. Its velocity
+            # A part of a layer has no tie and can weigh next to nothing. Its velocity
             # is decided afterwards, by its partner: the rounding error of the
             # momentum of a full cell is small enough.
             nf, speed = length(new.s.mesh.faces), norm(u, Inf)
@@ -242,20 +242,23 @@ function _aperture_step!(
 end
 
 # Stress of the layers of the new interface, then the forces. Transport and stress
-# leave the velocity of a sliver to its partner.
+# leave the velocity of a sliver of a layer to its partner.
 function _shear_layer_sources!(v, op, model, phase, dt, unresolved, w, limit)
     unresolved[] = 0
     shear_layers!(w.layer, op.s, model.interface, v, model.density, model.dynamic_viscosity)
     _slave_slivers!(v, op, w.layer, w.solvers)
     _shear_layer_viscous_step!(v, op, model, phase, dt, w.layer, limit)
     _slave_slivers!(v, op, w.layer, w.solvers)
-    return _aperture_forces!(v, op, model, dt, unresolved, w.solvers)
+    confidence = layer_confidence!(w.layer, length(v))
+    _aperture_forces!(v, op, model, dt, unresolved, w.solvers, confidence)
+    empty!(confidence)          # the next geometry gets its own
+    return v
 end
 
 # Give the momentum of `v` to the independent unknowns: one velocity for the two
-# copies of a normal on a grid-line interface, and slivers that differ from their
-# partner like the fitted layer. A sliver has too little mass and too few data for
-# a velocity of its own.
+# copies of a normal on a grid-line interface, and slivers of layers that differ from
+# their partner like the layer. They have too little mass and too few data for a
+# velocity of their own.
 function _slave_slivers!(v, op, layer, solvers)
     isempty(op.slivers) && isempty(op.shared) && return v
     difference = layer_differences!(Float64[], layer, op.s, op.slivers)

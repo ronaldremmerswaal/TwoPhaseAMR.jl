@@ -358,6 +358,55 @@ end
     @test K * ones(size(K, 2)) ≈ out ./ 2
 end
 
+# A drop that moves with the fluid around it has no layer, but the velocity varies from a
+# small wet part to its neighbour. Nothing may pull the two together: a step of vanishing
+# length changes neither the velocities nor the energy.
+@testset "shear layer: small parts without a layer keep their velocity" begin
+    mesh = BlockTreeMesh(; base_mesh = (32, 32), block_size = (8, 8), periodic = (true, true))
+    interface = InterfaceField(mesh, (x, y) -> hypot(x - 0.5, y - 0.5) - 0.2; lipschitz = 1.5)
+    vortex(x, y, t, axis) = axis == 1 ? sinpi(2x) * cospi(2y) : -cospi(2x) * sinpi(2y)
+    flow = FlowSimulation(
+        mesh, TwoPhase(interface; density = (1.0, 0.1), dynamic_viscosity = (1.0e-6, 1.0e-7));
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()),
+        boundary = FreeSlip(), velocity = (vortex, vortex),
+    )
+    project!(flow; max_cycles = 500)
+    energy() = sum(diagnostic_value(KineticEnergy(), simulation_state(flow)))
+    step!(flow, 1.0e-9; max_cycles = 500)
+    before, start = map(v -> copy(v.interior), flow.velocity), energy()
+    step!(flow, 1.0e-9; max_cycles = 500)
+    state = SL._two_velocity_flow_workspace!(flow.workspace.two_phase, flow.system.two_phase)
+    s, n = SL._aperture_operator!(state).s, length(mesh.faces)
+    small = [i for i in s.wet if s.apertures[i] < 0.5]
+    confidence = SL.layer_confidence!(state.projection_workspace.layer, 2n)
+    @test length(small) > 50 && all(iszero, confidence[small])
+    change = maximum(i -> abs(flow.velocity[cld(i, n)].interior[mod1(i, n)] - before[cld(i, n)][mod1(i, n)]), s.wet)
+    @test change < 1.0e-6
+    @test abs(energy() / start - 1) < 1.0e-9
+end
+
+# A drop at rest has no layer. The interface then moves with the phase velocities as in Flux
+# MM, and only the capillary force of Flux MM does the work of that motion: with the force of
+# sliding phases a drop gains energy until it breaks up.
+@testset "shear layer: a drop at rest feels the force of Flux MM" begin
+    velocities = map((ShearLayer(), InterphaseDrag())) do closure
+        mesh = BlockTreeMesh(; base_mesh = (24, 24), block_size = (8, 8), periodic = (true, true))
+        interface = InterfaceField(mesh, (x, y) -> hypot(x - 0.5, y - 0.5) - 0.15; lipschitz = 1.5)
+        flow = FlowSimulation(
+            mesh, TwoPhase(
+                interface; density = (1.0, 1.0e-3), dynamic_viscosity = (1.0e-8, 1.0e-11), surface_tension = 0.15
+            );
+            velocity_model = TwoVelocityModel(FluxMimeticProjection(), closure), boundary = FreeSlip(),
+        )
+        step!(flow, 1.0e-3; max_cycles = 500)
+        wet = SL._current_phase_face_apertures!(flow.interface)
+        reduce(vcat, [ifelse.(a .> 0, v.interior, 0.0) for (a, v) in zip(wet, flow.velocity)])
+    end
+    largest = maximum(abs, velocities[2])
+    @test largest > 0
+    @test maximum(abs, velocities[1] - velocities[2]) < 1.0e-6 * largest
+end
+
 @testset "shear layer: phases that move alike are transported by the sweeps" begin
     mesh = BlockTreeMesh(;
         base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true), max_level = 1,
