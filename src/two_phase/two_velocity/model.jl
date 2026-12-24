@@ -12,10 +12,12 @@ supplies what the phase averages do not contain: the momentum flux of the
 velocity variation inside a cell, the volumes that slide along the interface
 while it moves, and the tangential stresses. The remainder of the velocity
 field, which the layer does not represent, keeps the discretisation of
-[`FluxMimeticProjection`](@ref); without shear nothing else is left.
-For a layer that the mesh resolves, thicker than about three cells, the stresses
-are left to that discretisation; the momentum flux of the profile and the velocity
-of the interface still use it. Wet parts of a face too small for a velocity of
+[`FluxMimeticProjection`](@ref), but momentum crosses the faces between cells full
+of one phase with a mean of fourth order instead of that of two cells: the outer
+part of a thick profile, which is left to the mesh, would otherwise lag behind the
+interface. For a layer that the mesh resolves, thicker than about three cells, the
+stresses are left to that discretisation; the momentum flux of the profile and the
+velocity of the interface still use it. Wet parts of a face too small for a velocity of
 their own follow the layer, or their neighbour where there is no layer. A
 thickness near 20 cells, or near 10 times the
 reach of its phase's data, or an interface velocity outside the data, switches the

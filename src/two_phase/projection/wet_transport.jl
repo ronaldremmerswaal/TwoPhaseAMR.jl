@@ -176,6 +176,74 @@ function cell_flux(s, flux, work = nothing)
     return K, out
 end
 
+# The mean of two cells carries a component of a profile with wave number k more slowly by
+# (kh)^2 / 6. A layer of a few cells then lags behind the interface that moves with it. In
+# flows with shear layers full cells therefore carry momentum with a mean of fourth order.
+
+"""
+`full[cell, phase]`: cells that hold only one phase during the step and have one face on every side.
+A cell next to finer ones is not among them, so that the mean of `carried` stays within one level.
+"""
+function full_cells!(full, b, a)
+    t = b.topology
+    size(full) == size(b.V) || (full = Matrix{Bool}(undef, size(b.V)))
+    for p in 1:2, c in axes(b.V, 1)
+        full[c, p] = b.V[c, p] == t.spacing[c]^2 == a.V[c, p] && all(k -> t.sides[k, c] > 0 && iszero(t.second[k, c]), 1:4)
+    end
+    return full
+end
+
+"""
+    carried(s, full, flux, f, p, d) -> ((row, mass), ...)
+
+Cell velocities with which phase `p` carries component `d` of its momentum through face `f`,
+and the mass that carries each of them, together that of the face; `flux[p]` are the volumes.
+
+To the mean of the two cells every full cell between two others adds a coupling of the
+velocity differences at its two faces, with a twelfth of their mean mass flux. For a uniform
+flux this is the mean of fourth order. It is skew-symmetric for any flux: like the mean of
+two cells it keeps the kinetic energy.
+"""
+@inline function carried(s, full, flux, f, p, d)
+    t = s.topology
+    i, j = t.face_cells[1, f], t.face_cells[2, f]
+    row(c) = 4(c - 1) + 2(p - 1) + d
+    F = flux[p][f] * s.density[p]
+    full[i, p] && full[j, p] || return (row(i), F / 2), (row(j), F / 2), (row(i), 0.0), (row(j), 0.0)
+    low, high = s.mesh.faces[f].axis == 1 ? (4, 2) : (1, 3)
+    g, k = t.sides[low, i], t.sides[high, j]
+    a, b = t.face_cells[1, g], t.face_cells[2, k]
+    G = full[a, p] ? (F + flux[p][g] * s.density[p]) / 24 : 0.0
+    K = full[b, p] ? (F + flux[p][k] * s.density[p]) / 24 : 0.0
+    return (row(i), F / 2 + G), (row(j), F / 2 + K), (row(a), -G), (row(b), -K)
+end
+
+"The fluxes of `cell_flux` with the velocities of `carried`."
+function carried_flux(s, full, flux, work)
+    n = 4size(s.V, 1)
+    rows, cols, values = empty!(work.skew.colptr), empty!(rowvals(work.skew)), empty!(nonzeros(work.skew))
+    out = fill!(resize!(work.source, n), 0.0)
+    add!(i, j, v) = iszero(v) || (push!(rows, i); push!(cols, j); push!(values, v))
+    for f in eachindex(s.mesh.faces), p in 1:2
+        F = flux[p][f] * s.density[p]
+        iszero(F) && continue
+        i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        for d in 1:2
+            a, b = 4(i - 1) + 2(p - 1) + d, 4(j - 1) + 2(p - 1) + d
+            for (r, x) in carried(s, full, flux, f, p, d)
+                iszero(x) && continue
+                # half of what leaves a cell moves with the cell itself: it is in the source
+                add!(a, r, x - (r == a) * F / 2)
+                add!(b, r, (r == b) * F / 2 - x)
+            end
+            out[a] += F
+            out[b] -= F
+        end
+    end
+    work.skew = WetGeometry.assemble_csc!(work.scratch, rows, cols, values, n, n)
+    return work.skew, out
+end
+
 # Merge the ordered columns once. Rows present at only one endpoint
 # use that endpoint at both times; absent endpoint traces do not enter.
 function endpoint_maps!(w, A, B, active0, active1)
@@ -218,8 +286,13 @@ end
 
 # Δ(m Q) = Δm Qmid + mmid ΔQ. Extend only the test map in time across
 # an empty endpoint: a zero-mass phase has no old velocity to sample.
-function transport_maps(b, a, p, q, flux, work = nothing)
-    K, out = cell_flux(b, flux, work)
+function transport_maps(b, a, p, q, flux, work = nothing; layered = false)
+    if layered
+        work.full = full_cells!(work.full, b, a)
+        K, out = carried_flux(b, work.full, flux, work)
+    else
+        K, out = cell_flux(b, flux, work)
+    end
     # Initial data need not be projected. WY has a frozen dilation source;
     # use the actual mass change, including the two directional sweeps and
     # fraction snapping. It vanishes for an exactly solenoidal carrier.

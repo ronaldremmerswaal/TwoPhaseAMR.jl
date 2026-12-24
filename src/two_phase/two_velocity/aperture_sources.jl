@@ -282,7 +282,9 @@ function _aperture_pressure_rhs(op, model, u, unresolved, hydro)
         elseif iszero(al)
             force[f], force[nf + f] = 0.0, ag * Jg
         elseif tension
-            bl, bg = _mimetic_booked_carriers(field, face, velocity, f, al, ag, model.density)
+            # Phases that slide along the interface feel the pressure on their own wet part.
+            bl, bg = model.interphase_drag isa ShearLayer ? (al, 0.0) :
+                _mimetic_booked_carriers(field, face, velocity, f, al, ag, model.density)
             Jh = face.area * (H[m] - H[p])
             difference = Jl - Jg - Jh
             force[f] = al * (Jg + Jh) + bl * difference
