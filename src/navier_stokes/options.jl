@@ -10,7 +10,8 @@ Staggered momentum-advection choices for a Navier--Stokes system.
 For two-phase staggered momentum, `scheme=SymmetryPreserving()` selects a
 full-step solve on all connections. `FluxMimeticProjection` uses its own
 centred Reynolds operator and accepts only `SymmetryPreserving()` (also
-its implicit default). Leave both schemes unset for `GeometricMimeticProjection`.
+its implicit default), there optionally with `order=4`. Leave both schemes
+unset for `GeometricMimeticProjection`.
 """
 struct AdvectionOptions{
         S <: AbstractStaggeredAdvectionScheme,

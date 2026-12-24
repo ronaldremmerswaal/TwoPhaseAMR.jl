@@ -451,6 +451,25 @@ end
         explicit = NavierStokesSystem(mesh; opts..., scheme = SP).options.advection
         @test explicit.scheme === explicit.amr_interface_scheme === SP
     end
+
+    # the fourth order belongs to Flux MM, and to the layers always
+    @test_throws ArgumentError SymmetryPreserving(; order = 3)
+    second, fourth = SymmetryPreserving(; order = 2), SymmetryPreserving(; order = 4)
+    system(P; options...) = NavierStokesSystem(
+        mesh; interface = f, density = densities, dynamic_viscosity = (0.1, 0.1), two_velocity_projection = P, options...
+    )
+    for P in (CMDGFMProjection(), MimeticProjection())
+        @test system(P; scheme = second).options.advection.scheme === second
+        @test_throws ArgumentError system(P; scheme = fourth)
+    end
+    @test_throws ArgumentError FlowSimulation(
+        mesh, TwoPhase(f; density = densities, dynamic_viscosity = (0.1, 0.1));
+        velocity_model = OneVelocityModel(), numerics = NavierStokesOptions(; advection = AdvectionOptions(; scheme = fourth))
+    )
+    @test system(FluxMimeticProjection(); scheme = fourth).options.advection.scheme === fourth
+    @test system(FluxMimeticProjection(); scheme = fourth, two_velocity_drag = ShearLayer()) isa NavierStokesSystem
+    @test system(FluxMimeticProjection(); two_velocity_drag = ShearLayer()) isa NavierStokesSystem
+    @test_throws ArgumentError system(FluxMimeticProjection(); scheme = second, two_velocity_drag = ShearLayer())
 end
 
 @testset "FlowSimulation reaches staggered transport" begin

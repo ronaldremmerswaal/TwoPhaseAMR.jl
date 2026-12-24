@@ -283,6 +283,8 @@ function _advect_wy!(
     amr_interface_scheme = _canonical_staggered_scheme(amr_interface_scheme)
     _validate_amr_interface_scheme(scheme, amr_interface_scheme)
     symmetric = scheme isa SymmetryPreserving
+    scheme isa SymmetryPreserving{4} &&
+        throw(ArgumentError("SymmetryPreserving(; order=4) requires FluxMimeticProjection"))
     # The implicit scheme is a momentum equation, not an interpolant.
     # Passive quantities retain their own ordinary split update.
     scalar_scheme = symmetric ? LaxWendroff() : scheme

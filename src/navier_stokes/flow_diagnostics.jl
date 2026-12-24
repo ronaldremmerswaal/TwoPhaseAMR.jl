@@ -191,7 +191,8 @@ function _print_physics_summary(io::IO, flow::FlowSimulation)
     advection = if !aperture
         nameof(typeof(solver.options.advection.scheme))
     elseif model.pressure_projection isa FluxMimeticProjection
-        "SymmetryPreserving (centred Reynolds, linearly implicit)"
+        order = _transport_order(model.interphase_drag, solver.options.advection.scheme)
+        "SymmetryPreserving, order $order (centred Reynolds, linearly implicit)"
     else
         "centred Reynolds (linearly implicit)"
     end
