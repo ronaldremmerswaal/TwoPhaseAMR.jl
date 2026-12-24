@@ -116,9 +116,12 @@ The implementation stores only ``u_f^\pi``. It forms the products above
 inside the update and divides by the staggered phase fraction only when that
 phase is active according to the interface `fraction_floor`. At an interface,
 the CTU state is selected separately for every partial interpolated flux; the
-configured higher-order interpolant is used only when all dual volumes whose
-values it reads contain at least `ctu_threshold` of the phase. The default is
-``C_{\min}=1/2``. The Courant number of the interpolant is the part of the
+configured higher-order interpolant is used only when both adjacent dual volumes
+contain at least `ctu_threshold` of the phase. The default is
+``C_{\min}=1/2``. Where only the third dual volume of a three-point scheme
+contains less, `Fromm()` becomes `LaxWendroff()`; where it contains nothing, a
+limited scheme becomes `Upwind()`.
+The Courant number of the interpolant is the part of the
 phase content that leaves the upwind dual volume, not of the whole volume:
 otherwise Lax--Wendroff amplifies waves along films thinner than a cell.
 
