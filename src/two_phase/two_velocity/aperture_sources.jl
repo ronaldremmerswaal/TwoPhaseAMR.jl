@@ -150,6 +150,33 @@ function _aperture_viscous_step!(u, op, model, phase, dt, work, limit)
     return mul!(u, op.lift, x)
 end
 
+# Curvature that acts in a cut cell. Every cut face feels the difference between the
+# curvatures of its two cells, so each of them counts at full weight; the face curvature
+# (`_face_curvature`) leaves out a cell without heights. The fit on which such a cell falls
+# back is off by up to 30 % on a drop of six cells per radius. Take the mean of the
+# neighbours that do have heights, with the weights of the face curvature.
+# Only there: a mean in all small cells makes an inclined flat interface at rest unstable.
+# Force and volume fluxes are transposes of each other, and the derivative of the curvature
+# with respect to the volumes has to be symmetric. For columns of cells it is, for a mean
+# over neighbours it is not.
+function _supported_curvature(s, field, refs, c)
+    t = s.topology
+    kappa = _get(field.curvature, refs[c])
+    iszero(_get(field.curvature_quality, refs[c])) || return kappa
+    total = mean = 0.0
+    for k in 1:4, f in (t.sides[k, c], t.second[k, c])
+        f > 0 || continue
+        minus = t.face_cells[1, f]
+        other = refs[minus == c ? t.face_cells[2, f] : minus]
+        fraction = _conditional_fraction(field, other)
+        w = fraction * (1 - fraction) * _get(field.curvature_quality, other)
+        w > 0 || continue
+        total += w
+        mean += w / total * (_get(field.curvature, other) - mean)
+    end
+    return total > 0 ? mean : kappa
+end
+
 # The height-function jump is known at xΓ. Extend Ψ = σκ - [ρ]g⋅xΓ
 # from the cut cells by the same C(1-C) neighbour rule as MimeticProjection,
 # then refer it to the actual pressure points (including bent-cut points).
@@ -166,8 +193,9 @@ function _aperture_potentials(s, model)
     H = zeros(length(refs))
     for (c, ref) in pairs(refs)
         fraction = _conditional_fraction(field, ref)
-        kappa = _get(field.curvature, ref)
-        0 < fraction < 1 && isfinite(kappa) || continue
+        0 < fraction < 1 || continue
+        kappa = _supported_curvature(s, field, refs, c)
+        isfinite(kappa) || continue
         weight[c] = fraction * (1 - fraction)
         psi[c] = model.sigma * kappa
         if hydro

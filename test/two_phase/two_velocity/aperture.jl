@@ -191,6 +191,59 @@ function static_drop(swap)
     return @test sign * (pressure(1) - pressure(0)) ≈ 1 / radius rtol = 1.0e-9
 end
 
+# Every motion is an error of the surface tension. Near the diagonals some cells have no
+# heights, and the fit that gives them a curvature is off by several percent.
+function bubble_at_rest()
+    n, radius = 32, 0.2
+    mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (8, 8), periodic = (true, true))
+    cx, cy = 0.5 + 0.15 / n, 0.5 + 0.05 / n
+    field = InterfaceField(mesh, (x, y) -> radius - hypot(x - cx, y - cy); lipschitz = 1)
+    no_heights(r) = 0 < TP._get(field.fraction, r) < 1 && iszero(TP._get(field.curvature_quality, r))
+    @test any(no_heights, TP._cell_references(mesh))
+    liquid = sqrt(radius / 1000)
+    physics = TwoPhase(
+        field; density = (1.0, 0.001), dynamic_viscosity = (liquid, liquid * sqrt(0.001)),
+        surface_tension = 1.0
+    )
+    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(FluxMimeticProjection()))
+    # One period of the oscillation with four waves around the bubble. With the curvature of
+    # the fit the velocity of the gas exceeds the capillary speed 1 / sqrt(radius).
+    simulate!(flow, 0.0726)
+    @test sample(flow, MaximumVelocity()) < 0.02
+    return @test sample(flow, KineticEnergy()) < 1.0e-6
+end
+
+# An inclined flat interface at rest is neutrally stable: noise in the volume fractions
+# makes waves, but these must not grow. They do if small cells take a mean curvature of
+# their neighbours.
+function flat_interface_at_rest()
+    n, noise = 16, 1.0e-6
+    function flow(noise)
+        mesh = BlockTreeMesh(; base_mesh = (2n, n), block_size = (8, 8), extent = (2.0, 1.0), periodic = (true, true))
+        stripe(x, y) = (s = y - x / 2 - 0.1 / n; (abs(s - round(s)) - 0.25) / sqrt(1.25))
+        field = InterfaceField(mesh, stripe; lipschitz = 1)
+        for b in eachindex(mesh.blocks)
+            f = interior(field.fraction, b)
+            for (k, i) in enumerate(eachindex(f))
+                0.01 < f[i] < 0.99 && (f[i] += noise * sinpi(1.37k^2 + 0.71b))
+            end
+        end
+        TP.reconstruct!(field)
+        physics = TwoPhase(field; density = (1.0, 0.001), dynamic_viscosity = (0.0, 0.0), surface_tension = 1.0)
+        return FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(FluxMimeticProjection()))
+    end
+    rest, disturbed = flow(0.0), flow(noise)
+    dt = 0.4 * sqrt(1.001 / (4pi * n^3))
+    for _ in 1:240
+        step!(rest, dt)
+        step!(disturbed, dt)
+    end
+    difference = maximum(eachindex(rest.interface.mesh.blocks)) do b
+        maximum(abs, interior(rest.interface.fraction, b) .- interior(disturbed.interface.fraction, b))
+    end
+    return @test difference < 4noise
+end
+
 function replay_drop()
     mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, true))
     field = InterfaceField(mesh, (x, y) -> hypot(x - 0.505, y - 0.493) - 0.316; lipschitz = 1)
@@ -916,6 +969,8 @@ end
     @testset "Flux MM with integrated-arc curvature (swapped = $swap)" for swap in (false, true)
         static_drop(swap)
     end
+    @testset "Flux MM bubble at rest, cells without heights" bubble_at_rest()
+    @testset "Flux MM inclined flat interface at rest" flat_interface_at_rest()
     replay_drop()
     @testset "Replay of a step with layers" replay_layers()
     @testset "Midpoint stress at disparate mass scales" begin
