@@ -843,8 +843,8 @@ part of its content that leaves the upwind control volume,
     {\stagpred{\phase,\splitlevel{j}}{\stencildof{u}{g}}\min(\stagvol{\dminus{g}},\stagvol{\dplus{g}})}}.
 \end{equation}
 The update divides by this content. Relative to the whole control volume the
-Courant number is too small by the fraction $\stagfrac$ of a film along the
-grid, the diffusion of Lax--Wendroff is $\half\stagfrac\mathcfl^2$ instead of
+Courant number is too small by the fraction $r<1$ of a film along the
+grid, the diffusion of Lax--Wendroff is $\half r\mathcfl^2$ instead of
 $\half\mathcfl^2$, and every long wave along the film grows. Where the
 predicted fraction of a control volume whose value the state reads is small,
 the flux is upwinded term by term:
