@@ -142,7 +142,9 @@ function _aperture_viscous_step!(u, op, model, phase, dt, work, limit)
     stats.final_l2 = norm(residual)
     stats.final_linf = norm(residual, Inf)
     stats.target_linf = sqrt(eps()) * stats.residual_scale
-    stats.converged = stats.final_linf <= stats.target_linf
+    # The iterative solver returns only what it has accepted: a residual below the target, or
+    # one at the level of rounding where the right hand side is too small for that.
+    stats.converged = !isnothing(work) || stats.final_linf <= stats.target_linf
     stats.converged || error(_solver_failure_message("aperture diffusion", stats, sqrt(eps())))
     x .+= delta
     return mul!(u, op.lift, x)

@@ -504,8 +504,9 @@ function _wet_iterations!(work, k, A, rhs, B, limit, negligible)
     # refinement is still possible, as well as checking the light phase.
     target = A isa _WetViscous ? sqrt(eps()) * norm(rhs, Inf) : Inf
     defect = initial
-    previous = Inf
+    previous = best = Inf
     compensated = false
+    stalls = 0          # refinements since the smallest residual
     while iterations < limit
         # Refine the measured residual instead of driving a Krylov
         # recurrence below its own attainable accuracy.
@@ -533,12 +534,17 @@ function _wet_iterations!(work, k, A, rhs, B, limit, negligible)
             momentum = norm(r, Inf)
         end
         previous = momentum
+        best, stalls = momentum < best ? (momentum, 0) : (best, stalls + 1)
         # Check the recomputed residual in velocity units: a raw momentum
         # norm can hide a large error in a light or vanishing phase.
         defect = norm(ldiv!(k.x, B, r), Inf)
         if momentum <= target
             isfinite(initial) && defect <= 64eps() * initial && return x, iterations
             _wet_backward_ok!(k.x, A, x, rhs, r, negligible) && return x, iterations
+        elseif stalls >= 20 && _wet_backward_ok!(k.x, A, x, rhs, r, negligible)
+            # The right hand side is so small that `target` lies below the rounding error of
+            # A * x: refinement does not improve the solution any more.
+            return x, iterations
         end
         iszero(k.stats.niter) && break
     end
