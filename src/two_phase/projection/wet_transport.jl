@@ -268,8 +268,9 @@ function carried_flux(s, full, flux, work)
     add!(i, j, v) = iszero(v) || (push!(rows, i); push!(cols, j); push!(values, v))
     for f in eachindex(s.mesh.faces), p in 1:2
         F = flux[p][f] * s.density[p]
-        iszero(F) && continue
         i, j = s.topology.face_cells[1, f], s.topology.face_cells[2, f]
+        # a full cell couples the velocities with the flux through its other face as well
+        iszero(F) && !full[i, p] && !full[j, p] && continue
         for d in 1:2
             a, b = 4(i - 1) + 2(p - 1) + d, 4(j - 1) + 2(p - 1) + d
             for (r, x) in carried(s, full, flux, f, p, d)

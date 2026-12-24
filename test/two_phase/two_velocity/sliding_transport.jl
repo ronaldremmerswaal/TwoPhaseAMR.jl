@@ -195,6 +195,47 @@ end
     @test integrate(field) ≈ liquid atol = 1.0e-12
 end
 
+# Refines the left half of the mesh in every other step of length `dt`.
+struct Blinking{F} <: AbstractRefinementIndicator
+    field::F
+    dt::Float64
+end
+TP._indicator_field(indicator::Blinking) = indicator.field
+function TP._refinement_labels_at_time!(labels, indicator::Blinking, time)
+    fine = isodd(round(Int, time / indicator.dt))
+    for (b, block) in pairs(indicator.field.mesh.blocks)
+        labels[b] = fine && block.origin[1] < 0.5 ? :refine : :coarsen
+    end
+    return labels
+end
+
+# Right after a change of the mesh nothing is known about the layers. That must not drive the
+# small wet parts: with other inertia at the two ends of a step their velocities grew to five
+# times those of the stream in 20 changes, and the energy by 16 %.
+@testset "sliding transport: a mesh that changes in every step" begin
+    dt, steps = 0.004, 20
+    mesh = BlockTreeMesh(;
+        base_mesh = (16, 16), block_size = (4, 4), max_level = 1, periodic = (true, false),
+        adaptation = MeshAdaptationOptions(; coarsen_delay = 0),
+    )
+    field = InterfaceField(mesh, (x, y) -> y - 0.51 - 0.02cospi(2x); lipschitz = 1.5)
+    flow = FlowSimulation(
+        mesh, TwoPhase(field; density = (1.0, 0.1), dynamic_viscosity = (1.0e-4, 1.0e-5), surface_tension = 0.0);
+        velocity_model = layer_model(), boundary = FreeSlip(), adaptivity = Adaptivity(; criteria = Blinking(field, dt)),
+        velocity = ((x, y, t, d) -> d == 1 ? -1.0 : 0.0, (x, y, t, d) -> d == 1 ? 1.0 : 0.0),
+    )
+    project!(flow; max_cycles = 500)
+    energy() = sum(diagnostic_value(KineticEnergy(), simulation_state(flow)))
+    start = energy()
+    speeds = map(1:steps) do _
+        step!(flow, dt; max_cycles = 500)
+        diagnostic_value(MaximumVelocity(), simulation_state(flow))
+    end
+    @test flow.mesh_updates == steps
+    @test maximum(speeds) < 1.3
+    @test energy() < 1.01start
+end
+
 # Inclined stripes whose phases slide past each other, with corners that are flushed many
 # times in a step, and a drop carried obliquely through the mesh.
 @testset "sliding transport: cell scalars, $name" for (name, steps) in (("sliding stripes", 8), ("carried drop", 40))

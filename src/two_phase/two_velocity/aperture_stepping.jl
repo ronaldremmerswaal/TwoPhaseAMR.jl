@@ -42,6 +42,11 @@ function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, 
     (; apertures, topology) = op.s
     n = length(interface)
     layer_flow!(slide, layer, op.s)
+    # On a grid line the face is the interface: nothing slides through it, and both phases
+    # have the same velocity there.
+    for f in op.s.grid, p in 1:2
+        slide[p][f] = 0.0
+    end
     copyto!(rest, u)
     fill!(interface, 0.0)
     for p in 1:2, f in 1:n
@@ -54,6 +59,9 @@ function _split_sliding!(sliding::SlidingPhases, layer, circulation, op, field, 
             interface[f] += apertures[i] * velocity
         end
         sweep[p].interior[f] = velocity
+    end
+    for f in op.s.grid
+        interface[f] /= 2
     end
     _slide_from_upstream!(slide, op.s, field)
     rate = _subtract_slip_curl!(circulation, sweep, op, field, rest)
@@ -218,7 +226,7 @@ function _aperture_step!(
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
     if layered
         layer_shifts!(w.layer, old.s, w.sliding.interface, dt)
-        layer_confidence!(w.layer, 2length(old.s.mesh.faces))
+        old = _tie_again(old, layer_confidence!(w.layer, 2length(old.s.mesh.faces)))
     end
     _advect_transport_substep!(
         model.interface, layered ? w.sliding : w.carrier, dt, state.advection;
@@ -226,6 +234,7 @@ function _aperture_step!(
     )
     isnothing(circulation) || _add_phase_volumes!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward
+    layered && (w.revision = typemax(UInt))     # the ties change even if the interface does not
     op = _aperture_operator!(state)
     flux = (state.advection.liquid_flux, state.advection.gas_flux)
     layer = layered ? (rhs, columns) -> layer_transport!(rhs, w.layer, old, op, flux, model.density, dt, columns) : nothing
@@ -241,6 +250,22 @@ function _aperture_step!(
         _aperture_sources!(v, op, model, phase, dt, unresolved, w.solvers, cycle_limit)
     enforce_no_permeation!(velocity)
     return _aperture_solve!(velocity, pressure, state.projection_solver, w, op, v, dt, tolerance, cycle_limit)
+end
+
+# The ties of small parts fade with the confidence in the layers, and that at the start of a
+# step holds for both of its ends. `op`, the operator of the start, was assembled with that of
+# the step before, or with none after a change of the mesh. A tie that is missing at the end
+# for this reason alone would leave its momentum to a part that weighs next to nothing: what
+# is known about a layer must not change a velocity.
+function _tie_again(op, confidence)
+    changes = Tuple{Int, Int, Float64}[]
+    for (i, j, full, weight) in op.s.ties
+        change = (1 - WetGeometry._layer_share(confidence, i, j)) * full - weight
+        iszero(change) || push!(changes, (i, j, change))
+    end
+    isempty(changes) && return op
+    M = op.metric.M + WetGeometry.sliver_stiffness(changes, size(op.metric.M, 1))
+    return merge(op, (; metric = merge(op.metric, (; M))))
 end
 
 # Stress of the layers of the new interface, then the forces. Transport and stress

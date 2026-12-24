@@ -753,7 +753,7 @@ end
     layer_shifts!(work, s, velocity, dt)
 
 Way of every segment along its normal in `dt`, from the velocity of the interface on the
-faces of its cells.
+faces of its cells, zero on a wall.
 """
 function layer_shifts!(work::ShearLayerWorkspace, s, velocity, dt)
     t = s.topology
@@ -763,12 +763,13 @@ function layer_shifts!(work::ShearLayerWorkspace, s, velocity, dt)
         nx = ny = 0
         # the two cells of a segment on a face, or the cut cell twice
         for c in fit.cells, q in 1:4, f in (t.sides[q, c], t.second[q, c])
-            f > 0 || continue
-            if s.mesh.faces[f].axis == 1
-                x += velocity[f]
+            iszero(f) && continue
+            v = f > 0 ? velocity[f] : 0.0
+            if iseven(q)
+                x += v
                 nx += 1
             else
-                y += velocity[f]
+                y += v
                 ny += 1
             end
         end
@@ -889,8 +890,9 @@ function shear_layer_impulse!(work::ShearLayerWorkspace, s, flux, density, dt, c
         moment = density[p] * ((share1 > 0 ? _layer_moment(s, fit, trace.slot, za1, zb1, share1) : 0.0) - before)
         for e in 1:2
             rows = _aperture_row(i, p, e), _aperture_row(j, p, e)
-            # A flux moves momentum between two cells that the transport sees.
-            any(r -> isempty(nzrange(mid_t, r)), rows) && continue
+            # A flux moves momentum between two cells that the transport sees. The rounding error
+            # of a flux gives an empty cell a velocity, but nothing to carry it.
+            any(r -> isempty(nzrange(mid_t, r)) || iszero(old.mass[r]) && iszero(new.mass[r]), rows) && continue
             m = (F * mean + stress) * tangent[e] + (e == 3 - axis ? moment : 0.0)
             for (r, x) in WetTransport.carried(s, full, flux, f, p, e)
                 iszero(x) || (m -= x * _carried_layer!(work, s, trace, mid_t, r, old.M, new.M))

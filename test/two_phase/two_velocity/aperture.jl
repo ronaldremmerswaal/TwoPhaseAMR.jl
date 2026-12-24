@@ -216,6 +216,32 @@ function replay_drop()
     return
 end
 
+# With layers a step uses the present state alone: from a copy of it, without the operators of
+# the steps before, the fourth step comes out the same up to the tolerance of the solvers.
+function replay_layers()
+    mesh = BlockTreeMesh(; base_mesh = (16, 16), block_size = (8, 8), periodic = (true, true))
+    field = InterfaceField(mesh, (x, y) -> abs(y - 0.5 - 0.03cospi(2x)) - 0.2; lipschitz = 1.5)
+    physics = TwoPhase(field; density = (1.0, 0.1), dynamic_viscosity = (1.0e-4, 1.0e-5), surface_tension = 0.0)
+    slip(speed) = (x, y, t, d) -> d == 1 ? speed : 0.1
+    flow = FlowSimulation(
+        mesh, physics; velocity = (slip(-0.4), slip(0.4)),
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer())
+    )
+    options = (; tolerance = 1.0e-10, max_cycles = 500)
+    project!(flow; options...)
+    foreach(_ -> step!(flow, 0.01; options...), 1:3)
+    replay = TP._independent_step_procedure(flow.system, nothing, options, flow.workspace)
+    TP._prepare_independent_step!(replay, flow.system, flow.workspace, 0.01)
+    velocity = copy.(flow.velocity)
+    replay(velocity, copy(flow.pressure), 0.01; time = flow.time)
+    step!(flow, 0.01; options...)
+    for (u, v) in zip(velocity, flow.velocity)
+        @test isnan.(u.interior) == isnan.(v.interior)
+        @test maximum(abs, filter(isfinite, u.interior - v.interior)) < 1.0e-7
+    end
+    return
+end
+
 # Move across a 2:1 interface, first refining and then removing a patch
 # that cuts the drop. The target is the physical impulse, not the impulse
 # of the initial mesh evaluated with a potentially wrong mass matrix.
@@ -891,6 +917,7 @@ end
         static_drop(swap)
     end
     replay_drop()
+    @testset "Replay of a step with layers" replay_layers()
     @testset "Midpoint stress at disparate mass scales" begin
         mixed_scale_stress()
         cancelling_stress()
