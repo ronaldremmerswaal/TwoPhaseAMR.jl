@@ -218,15 +218,9 @@ function _advect_momentum_component!(
                 face_index = @inbounds component.advection.dual_faces[pointer]
                 face = schedule.faces[face_index]
                 face.axis == axis || continue
-                m, p = face.minus, face.plus
-                cm, cp = liquid ? (oldc[m], oldc[p]) :
-                    (1 - oldc[m], 1 - oldc[p])
-                nm, np = liquid ? (newc[m], newc[p]) :
-                    (1 - newc[m], 1 - newc[p])
                 _, minus_difference, plus_difference = _phase_transport(
                     reconstruction, liquid ? 1 : 2, oldc, newc,
-                    face, schedule, flux, mesh, values,
-                    cm, cp, nm, np, ctu_threshold,
+                    face, schedule, flux, mesh, values, ctu_threshold,
                     scheme, amr_interface_scheme,
                     limiter.excess, limiter.flush,
                 )

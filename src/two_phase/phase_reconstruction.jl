@@ -388,25 +388,23 @@ the third value of a three-point bulk scheme belongs to one that is not.
         face, schedule, flux, mesh, old, new, p, scheme, amr_interface_scheme,
     )
     (_is_cut(old, new, p, face.minus) || _is_cut(old, new, p, face.plus)) && return true
-    _phase_connection_scheme(face, scheme, amr_interface_scheme) isa AbstractThreePointFluxScheme ||
-        return false
-    forward = _phase_dual_flux(face, schedule, flux, mesh) >= 0
-    upstream = (forward ? face.minus_stencil : face.plus_stencil).upstream
+    selected = _phase_connection_scheme(face, scheme, amr_interface_scheme)
+    selected isa AbstractThreePointFluxScheme || return false
+    upstream = _phase_upstream(face, _phase_dual_flux(face, schedule, flux, mesh) >= 0, selected)
     return upstream > 0 && _is_cut(old, new, p, upstream)
 end
 
 # With `CTU2()` the dual faces next to the interface take the linear flux, all others the bulk flux.
-@inline _phase_transport(::Nothing, p, old, new, arguments...) = _phase_transport(arguments...)
 @inline function _phase_transport(
         r::LinearReconstruction, p, old, new, face, schedule, flux, mesh, data,
-        cm, cp, nm, np, ctu_threshold, scheme, amr_interface_scheme, excess, flush,
+        ctu_threshold, scheme, amr_interface_scheme, excess, flush,
     )
     _takes_linear_flux(
         face, schedule, flux, mesh, old, new, p, scheme, amr_interface_scheme,
     ) && return _linear_phase_transport(r, face, schedule, flux, mesh, data, p)
     return _phase_transport(
-        face, schedule, flux, mesh, data, cm, cp, nm, np, ctu_threshold,
-        scheme, amr_interface_scheme, excess, flush,
+        nothing, p, old, new, face, schedule, flux, mesh, data,
+        ctu_threshold, scheme, amr_interface_scheme, excess, flush,
     )
 end
 
