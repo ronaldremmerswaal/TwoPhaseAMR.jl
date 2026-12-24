@@ -128,7 +128,9 @@ end
 
 # `layer` adds the momentum of shear layers to the right hand side; the slaving of their
 # slivers merges the copies of a normal.
-function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer = nothing)
+function _aperture_transport(
+        old, new, wy, u, work = nothing, limit = 500; layer = nothing, order = isnothing(layer) ? 2 : 4
+    )
     before, after = old.metric, new.metric
     flux = (wy.liquid_flux, wy.gas_flux)
     # Identifying normals is not the disappearance of a phase. Keep both
@@ -158,7 +160,7 @@ function _aperture_transport(old, new, wy, u, work = nothing, limit = 500; layer
             (old.s.apertures[j] > 0 || new.s.apertures[j] > 0) && push!(slots, j)
         end
         rhs = mul!(resize!(work.momentum, length(u)), M, u)
-        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs; layered = !isnothing(layer))
+        A = _wet_transport_matrix!(work.columns, slots, old, new, flux, u, rhs; order)
         isnothing(layer) || layer(rhs, work.columns)
         v = fill!(resize!(work.padded, length(u)), 0.0)
         band = empty!(work.transport_band)
@@ -214,21 +216,21 @@ function _aperture_step!(
     layered = model.interphase_drag isa ShearLayer
     circulation = layered ? nothing : w.circulation
     isnothing(circulation) || _advect_slip_scalars!(model.scalars, old, circulation.z, dt)
-    order = phase.forward ? (1, 2) : (2, 1)
     if layered
         layer_shifts!(w.layer, old.s, w.sliding.interface, dt)
         layer_confidence!(w.layer, 2length(old.s.mesh.faces))
     end
     _advect_transport_substep!(
         model.interface, layered ? w.sliding : w.carrier, dt, state.advection;
-        scalars = model.scalars, sweep_order = order
+        scalars = model.scalars, sweep_order = phase.forward ? (1, 2) : (2, 1)
     )
     isnothing(circulation) || _add_phase_volumes!(state.advection, circulation.z, dt)
     phase.forward = !phase.forward
     op = _aperture_operator!(state)
     flux = (state.advection.liquid_flux, state.advection.gas_flux)
     layer = layered ? (rhs, columns) -> layer_transport!(rhs, w.layer, old, op, flux, model.density, dt, columns) : nothing
-    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit; layer)
+    order = _transport_order(model.interphase_drag, solver.options.advection.scheme)
+    v = _aperture_transport(old, op, state.advection, w.start, w.solvers, cycle_limit; layer, order)
     if !isnothing(force)
         _aperture_scatter!(state.convected, op, v)
         _body_force_substep!(state.convected, dt, time + dt / 2, force)

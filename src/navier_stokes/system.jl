@@ -229,8 +229,12 @@ function NavierStokesSystem(
         end
         options.advection.scheme isa SymmetryPreserving ||
             throw(ArgumentError("FluxMimeticProjection requires SymmetryPreserving() momentum transport"))
+        two_velocity_drag isa ShearLayer && options.advection.scheme isa SymmetryPreserving{2} &&
+            throw(ArgumentError("ShearLayer requires SymmetryPreserving(; order=4), its default"))
     elseif two_velocity_projection isa GeometricMimeticProjection && options.advection.specified
         throw(ArgumentError("GeometricMimeticProjection supplies its own transport; omit scheme and amr_interface_scheme"))
+    elseif options.advection.scheme isa SymmetryPreserving{4}
+        throw(ArgumentError("SymmetryPreserving(; order=4) requires FluxMimeticProjection"))
     end
     physics isa SinglePhase && options.advection.scheme isa SymmetryPreserving &&
         throw(ArgumentError("SymmetryPreserving() requires two-phase momentum transport"))

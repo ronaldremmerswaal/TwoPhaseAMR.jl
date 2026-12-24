@@ -77,7 +77,8 @@ the formulation.
 The experimental [aperture methods](two-velocity-verification.md#Experimental-aperture-methods)
 select momentum transport as well as pressure projection. Flux MM accepts
 only [`SymmetryPreserving`](@ref), its default, and uses its own centred
-Reynolds operator. Omit both `scheme` and `amr_interface_scheme` for
+Reynolds operator, of second order or with `order=4` of fourth order in the
+bulk. Omit both `scheme` and `amr_interface_scheme` for
 Geometric MM. Neither changes the curvature method selected on the interface.
 For staggered one-velocity, CMDGFM and mimetic two-velocity flow, opt into
 [the full-step momentum solve](navier-stokes.md#Symmetry-preserving-momentum-transport)

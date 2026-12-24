@@ -11,7 +11,7 @@ struct Centred <: AbstractStaggeredAdvectionScheme end
 struct LaxWendroff <: AbstractStaggeredAdvectionScheme end
 
 """
-    SymmetryPreserving()
+    SymmetryPreserving(; order = 2)
 
 Linearly implicit two-phase momentum transport. On staggered grids the two
 geometric sweeps supply the mass fluxes for one full-step solve. Momentum
@@ -22,9 +22,17 @@ masses use the terminal velocity. This choice applies on every connection,
 including coarse--fine interfaces. It does not select a passive-scalar scheme.
 
 For [`FluxMimeticProjection`](@ref) this is the only choice and selects that
-model's centred Reynolds operator in its own inertia metric.
+model's centred Reynolds operator in its own inertia metric. Only there the order
+may be 4: where the cells are full of one phase, the velocities of cells and faces
+are means of fourth order, which keep the kinetic energy as well. [`ShearLayer`](@ref)
+always uses order 4 and rejects an explicit 2.
 """
-struct SymmetryPreserving <: AbstractStaggeredAdvectionScheme end
+struct SymmetryPreserving{O} <: AbstractStaggeredAdvectionScheme end
+# Without an order (`nothing`) the formulation decides.
+function SymmetryPreserving(; order = nothing)
+    order in (nothing, 2, 4) || throw(ArgumentError("the order of SymmetryPreserving is 2 or 4"))
+    return SymmetryPreserving{order}()
+end
 
 abstract type AbstractThreePointFluxScheme <:
 AbstractStaggeredAdvectionScheme end

@@ -176,19 +176,24 @@ function cell_flux(s, flux, work = nothing)
     return K, out
 end
 
-# The mean of two cells carries a component of a profile with wave number k more slowly by
-# (kh)^2 / 6. A layer of a few cells then lags behind the interface that moves with it. In
-# flows with shear layers full cells therefore carry momentum with a mean of fourth order.
+# The mean of two cells carries a wave of the velocity with wave number k more slowly by
+# (kh)^2 / 6, and the mean of two faces, the velocity of a cell, by (kh)^2 / 4 where a
+# component varies along its own direction. A layer of a few cells then lags behind the
+# interface that moves with it. The transport of order 4 takes both means of fourth order
+# where the cells are full of one phase: `carried` and `widened`.
 
 """
-`full[cell, phase]`: cells that hold only one phase during the step and have one face on every side.
-A cell next to finer ones is not among them, so that the mean of `carried` stays within one level.
+`full[cell, phase]`: cells that hold only one phase during the step and have one face on every side,
+all of it open to the phase: no wall, no bed and no trace of the other phase. A cell next to finer
+ones is not among them, so that the means of `carried` and `widened` stay within one level.
 """
 function full_cells!(full, b, a)
-    t = b.topology
+    t, n = b.topology, length(b.mesh.faces)
     size(full) == size(b.V) || (full = Matrix{Bool}(undef, size(b.V)))
     for p in 1:2, c in axes(b.V, 1)
-        full[c, p] = b.V[c, p] == t.spacing[c]^2 == a.V[c, p] && all(k -> t.sides[k, c] > 0 && iszero(t.second[k, c]), 1:4)
+        whole(f) = f > 0 && b.apertures[f + (p - 1) * n] == 1 == a.apertures[f + (p - 1) * n]
+        full[c, p] = b.V[c, p] == t.spacing[c]^2 == a.V[c, p] &&
+            all(k -> whole(t.sides[k, c]) && iszero(t.second[k, c]), 1:4)
     end
     return full
 end
@@ -199,23 +204,60 @@ end
 Cell velocities with which phase `p` carries component `d` of its momentum through face `f`,
 and the mass that carries each of them, together that of the face; `flux[p]` are the volumes.
 
-To the mean of the two cells every full cell between two others adds a coupling of the
-velocity differences at its two faces, with a twelfth of their mean mass flux. For a uniform
-flux this is the mean of fourth order. It is skew-symmetric for any flux: like the mean of
-two cells it keeps the kinetic energy.
+To the mean of the two cells every full cell adds a coupling of the velocity differences at
+its two faces, with a twelfth of their mean mass flux. For a uniform flux this is the mean of
+fourth order. It is skew-symmetric for any flux: like the mean of two cells it keeps the
+kinetic energy.
+
+Only the cell itself has to be full, its two neighbours wet and of its size. At a face between
+two full cells the couplings of the two cancel for a linear velocity; without that of a cell
+beside the interface the flux there would be wrong to first order. The last coupling falls on
+the face of a cut cell, where it cancels most of the error of the mean of two cells: the centre
+of the cut cell is closer to the face.
 """
 @inline function carried(s, full, flux, f, p, d)
     t = s.topology
     i, j = t.face_cells[1, f], t.face_cells[2, f]
     row(c) = 4(c - 1) + 2(p - 1) + d
-    F = flux[p][f] * s.density[p]
-    full[i, p] && full[j, p] || return (row(i), F / 2), (row(j), F / 2), (row(i), 0.0), (row(j), 0.0)
+    mass(g) = flux[p][g] * s.density[p]
+    F = mass(f)
+    # the coupling of cell `c` between `other` and the cell beyond its face `side`: that cell, its mass
+    function coupling(c, other, side, e)
+        alike(x) = s.V[x, p] > 0 && t.spacing[x] == t.spacing[c]
+        full[c, p] && alike(other) || return c, 0.0
+        g = t.sides[side, c]
+        next = t.face_cells[e, g]
+        return alike(next) ? (next, (F + mass(g)) / 24) : (c, 0.0)
+    end
     low, high = s.mesh.faces[f].axis == 1 ? (4, 2) : (1, 3)
-    g, k = t.sides[low, i], t.sides[high, j]
-    a, b = t.face_cells[1, g], t.face_cells[2, k]
-    G = full[a, p] ? (F + flux[p][g] * s.density[p]) / 24 : 0.0
-    K = full[b, p] ? (F + flux[p][k] * s.density[p]) / 24 : 0.0
+    a, G = coupling(i, j, low, 1)
+    b, K = coupling(j, i, high, 2)
     return (row(i), F / 2 + G), (row(j), F / 2 + K), (row(a), -G), (row(b), -K)
+end
+
+"""
+    widened(s, full, slot) -> ((row, weight), ...)
+
+What the velocity of `slot` contributes to cell velocities beyond the means of two faces.
+
+In a full cell between two others along the component the mean of fourth order takes the
+place of the mean of the two faces: 9/16 of either less 1/16 of the next face beyond it. The
+transport uses these velocities also to test the momentum and thereby keeps the kinetic energy;
+the weights add up to one, so that uniform velocities and the momentum of a phase remain exact.
+"""
+@inline function widened(s, full, slot)
+    t, n = s.topology, length(s.mesh.faces)
+    f, p = mod1(slot, n), cld(slot, n)
+    d = s.mesh.faces[f].axis
+    low, high = d == 1 ? (4, 2) : (1, 3)
+    before(c) = t.face_cells[1, t.sides[low, c]]
+    after(c) = t.face_cells[2, t.sides[high, c]]
+    row(c) = 4(c - 1) + 2(p - 1) + d
+    weight(c) = full[c, p] && full[before(c), p] && full[after(c), p] ? 1 / 16 : 0.0
+    i, j = t.face_cells[1, f], t.face_cells[2, f]
+    # the cells of which this is a face, and those of which it is the next face beyond
+    a, b = full[i, p] ? before(i) : i, full[j, p] ? after(j) : j
+    return (row(i), weight(i)), (row(j), weight(j)), (row(a), -weight(a)), (row(b), -weight(b))
 end
 
 "The fluxes of `cell_flux` with the velocities of `carried`."
@@ -246,7 +288,8 @@ end
 
 # Merge the ordered columns once. Rows present at only one endpoint
 # use that endpoint at both times; absent endpoint traces do not enter.
-function endpoint_maps!(w, A, B, active0, active1)
+# With the full cells of `s` in `w.full` the middle is `widened`.
+function endpoint_maps!(w, A, B, active0, active1, s = nothing)
     m, n = size(A)
     for matrix in (w.mid, w.change)
         resize!(matrix.colptr, n + 1)[1] = 1
@@ -276,6 +319,9 @@ function endpoint_maps!(w, A, B, active0, active1)
                 push!(nonzeros(w.change), y - x)
             end
         end
+        isnothing(s) || for (r, x) in widened(s, w.full, j)
+            iszero(x) || _add_ordered!(rowvals(w.mid), nonzeros(w.mid), w.mid.colptr[j], r, x)
+        end
         w.mid.colptr[j + 1] = length(rowvals(w.mid)) + 1
         w.change.colptr[j + 1] = length(rowvals(w.change)) + 1
     end
@@ -284,10 +330,25 @@ function endpoint_maps!(w, A, B, active0, active1)
     return w.mid, w.change
 end
 
+# Add `x` to row `r` of the last column of a sparse matrix, which begins at `first`.
+function _add_ordered!(rows, values, first, r, x)
+    k = length(rows) + 1
+    while k > first && rows[k - 1] >= r
+        k -= 1
+    end
+    if k <= length(rows) && rows[k] == r
+        values[k] += x
+    else
+        insert!(rows, k, r)
+        insert!(values, k, x)
+    end
+    return
+end
+
 # Δ(m Q) = Δm Qmid + mmid ΔQ. Extend only the test map in time across
 # an empty endpoint: a zero-mass phase has no old velocity to sample.
-function transport_maps(b, a, p, q, flux, work = nothing; layered = false)
-    if layered
+function transport_maps(b, a, p, q, flux, work = nothing; order = 2)
+    if order == 4
         work.full = full_cells!(work.full, b, a)
         K, out = carried_flux(b, work.full, flux, work)
     else
@@ -306,7 +367,7 @@ function transport_maps(b, a, p, q, flux, work = nothing; layered = false)
         mid = (old + new) / 2
         change = dropzeros!(new - old)
     else
-        mid, change = endpoint_maps!(work, b.Q, a.Q, Q0, Q1)
+        mid, change = endpoint_maps!(work, b.Q, a.Q, Q0, Q1, order == 4 ? b : nothing)
     end
     # A split corner transfer can pass through an empty cell in the
     # intermediate sweep. Its zero-mass trace uses the through-flow donors,

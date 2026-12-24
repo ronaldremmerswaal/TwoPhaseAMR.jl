@@ -39,8 +39,10 @@ momentum solve after both sweeps, with its own transport near the interface
 (see below). The
 [aperture models](two-velocity-verification.md#Experimental-aperture-methods)
 use their own centred Reynolds operators. Flux MM requires
-`SymmetryPreserving()` and selects it by default. Leave `scheme` and
-`amr_interface_scheme` unset for Geometric MM.
+`SymmetryPreserving()` and selects it by default. Only there
+`SymmetryPreserving(; order=4)` transports the momentum between cells full of
+one phase with fourth instead of second order; with [`ShearLayer`](@ref) this is
+always so. Leave `scheme` and `amr_interface_scheme` unset for Geometric MM.
 
 The generic user force `f` is sampled at the time midpoint and added to the
 transported state before diffusion in both models. Construct a flow with

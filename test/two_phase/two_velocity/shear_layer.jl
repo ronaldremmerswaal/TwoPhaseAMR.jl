@@ -323,10 +323,11 @@ end
 
 # A flat layer without viscosity is carried exactly: its interface, its profile and the momentum
 # of its cells move as one. Thinner than the cells, a cell thick, thin and crossing the faces
-# that its interface cuts, and with a good part of its profile on the mesh alone.
+# that its interface cuts, and with a good part of its profile on the mesh alone. The stripes
+# are wide enough for the two layers of each not to reach each other.
 @testset "shear layer: a carried flat layer keeps its momentum" begin
     for (p, q, D, frame, n, steps, bound) in (
-            (0, 1, 0.25, (0.7, 0.3), 16, 40, 2.0e-3), (1, 1, 1.0, (0.7, 0.3), 16, 40, 2.0e-3),
+            (0, 1, 0.25, (0.7, 0.3), 16, 40, 2.0e-3), (1, 1, 1.0, (0.7, 0.3), 32, 40, 1.0e-3),
             (1, 1, 0.5, (-0.2, 0.2), 32, 2, 2.0e-3), (0, 1, 3.0, (0.0, 0.3), 32, 2, 4.0e-3),
         )
         stripes(at) = Stripes(; p, q, offset = at, D = (D, D) ./ n, frame, viscosity = (1.0e-9, 1.0e-9))
@@ -345,7 +346,9 @@ end
 end
 
 # Whatever volumes cross the faces, what the mesh carries of the velocities keeps the kinetic
-# energy and leaves a uniform velocity as it is.
+# energy and leaves a uniform velocity as it is. The velocities of the cells are exact for a
+# component that is uniform and, between full cells, for one that is a parabola in its direction.
+# A uniform flux carries a linear velocity like the mean of two cells, also beside the interface.
 @testset "shear layer: the transport by the mesh keeps the energy" for refined in (false, true)
     s = _stripe_flow(Stripes(; p = 1, q = 2, offset = 0.3, D = (0.2, 0.2), wave = 1.0); refined).op.s
     random, n = MersenneTwister(1), length(s.mesh.faces)
@@ -356,6 +359,47 @@ end
     K, out = SL.WetTransport.carried_flux(s, full, flux, work)
     @test maximum(abs, K + K') < 1.0e-14
     @test K * ones(size(K, 2)) ≈ out ./ 2
+
+    work.full = full
+    active = [s.V[fld1(r, 4), 1 + ((r - 1) % 4) ÷ 2] > 0 for r in axes(s.Q, 1)]
+    cells, _ = SL.WetTransport.endpoint_maps!(work, s.Q, s.Q, active, active, s)
+    axis = [s.mesh.faces[mod1(i, n)].axis for i in 1:2n]
+    along(d, k) = [s.apertures[i] > 0 && axis[i] == d ? s.mesh.faces[mod1(i, n)].center[d]^k : 0.0 for i in 1:2n]
+    for d in 1:2
+        @test cells * along(d, 0) ≈ s.Q * along(d, 0)
+        parabola, count, worst = cells * along(d, 2), 0, 0.0
+        for c in axes(full, 1), p in 1:2
+            ref = SL._layer_cell_ref(s.mesh, c)
+            x = cellcenter(s.mesh, ref.block, ref.i, ref.j)[d]
+            # not where the next faces lie beyond the periodic boundary
+            full[c, p] && 0.2 < x < 0.8 || continue
+            low, high = d == 1 ? (4, 2) : (1, 3)
+            i, j = s.topology.face_cells[1, s.topology.sides[low, c]], s.topology.face_cells[2, s.topology.sides[high, c]]
+            full[i, p] && full[j, p] || continue
+            count += 1
+            worst = max(worst, abs(parabola[4(c - 1) + 2(p - 1) + d] - x^2))
+        end
+        @test count > 10 && worst < 1.0e-14
+
+        t = s.topology
+        uniform = ntuple(p -> [axis[f] == d ? s.apertures[f + (p - 1) * n] * t.area[f] : 0.0 for f in 1:n], 2)
+        linear = [cellcenter(s.mesh, ref.block, ref.i, ref.j)[d] for c in axes(full, 1) for ref in (SL._layer_cell_ref(s.mesh, c),) for _ in 1:4]
+        wide = SL.WetTransport.carried_flux(s, full, uniform, work)[1] * linear
+        difference = wide - SL.WetTransport.cell_flux(s, uniform)[1] * linear
+        count, worst = 0, 0.0
+        for c in axes(full, 1), p in 1:2
+            full[c, p] && 0.2 < linear[4c] < 0.8 || continue
+            low, high = d == 1 ? (4, 2) : (1, 3)
+            i, j = t.face_cells[1, t.sides[low, c]], t.face_cells[2, t.sides[high, c]]
+            full[i, p] && full[j, p] || continue
+            # one level only: the mean of fourth order ends at a transition
+            k, l = t.face_cells[1, t.sides[low, i]], t.face_cells[2, t.sides[high, j]]
+            t.spacing[k] == t.spacing[c] == t.spacing[l] || continue
+            count += 1
+            worst = max(worst, maximum(abs, difference[4(c - 1) + 2(p - 1) .+ (1:2)]))
+        end
+        @test count > 10 && worst < 1.0e-14
+    end
 end
 
 # A drop that moves with the fluid around it has no layer, but the velocity varies from a
@@ -405,6 +449,56 @@ end
     largest = maximum(abs, velocities[2])
     @test largest > 0
     @test maximum(abs, velocities[1] - velocities[2]) < 1.0e-6 * largest
+end
+
+# The closure and Flux MM with the transport of fourth order differ by the layers alone. In a
+# drop that moves with a vortex there are none: a step of the two is the same, and not that of
+# second order.
+@testset "shear layer: without layers it is Flux MM of order 4" begin
+    vortex(x, y, t, axis) = axis == 1 ? sinpi(2x) * cospi(2y) : -cospi(2x) * sinpi(2y)
+    function after_a_step(closure, scheme)
+        mesh = BlockTreeMesh(; base_mesh = (32, 32), block_size = (8, 8), periodic = (true, true))
+        interface = InterfaceField(mesh, (x, y) -> hypot(x - 0.5, y - 0.5) - 0.2; lipschitz = 1.5)
+        flow = FlowSimulation(
+            mesh, TwoPhase(interface; density = (1.0, 0.1), dynamic_viscosity = (1.0e-10, 1.0e-11));
+            velocity_model = TwoVelocityModel(FluxMimeticProjection(), closure), boundary = FreeSlip(),
+            velocity = (vortex, vortex), numerics = NavierStokesOptions(; advection = AdvectionOptions(; scheme)),
+        )
+        project!(flow; max_cycles = 500)
+        step!(flow, 0.01; max_cycles = 500, tolerance = 1.0e-12)
+        wet = SL._current_phase_face_apertures!(flow.interface)
+        return reduce(vcat, [ifelse.(a .> 0, v.interior, 0.0) for (a, v) in zip(wet, flow.velocity)])
+    end
+    layers = after_a_step(ShearLayer(), SymmetryPreserving())
+    fourth = after_a_step(InterphaseDrag(), SymmetryPreserving(; order = 4))
+    second = after_a_step(InterphaseDrag(), SymmetryPreserving())
+    @test maximum(abs, layers - fourth) < 1.0e-6
+    @test maximum(abs, layers - second) > 1.0e-4
+end
+
+# A small vortex on a uniform flow is carried with fourth order in space. With the means of two
+# faces and of two cells the error would be 5.5e-2 here, with only the second of them of fourth
+# order 3.4e-2.
+@testset "shear layer: a carried vortex" begin
+    n, flow_speed, small, time = 16, (1.0, 0.5), 0.01, 0.25
+    mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (8, 8), periodic = (true, true))
+    mean = sinpi(1 / n) / (pi / n)      # of the velocity over a face
+    function vortex(x, y, t, axis)
+        a, b = 2(x - flow_speed[1] * t), 2(y - flow_speed[2] * t)
+        return flow_speed[axis] + small * mean * (axis == 1 ? sinpi(a) * cospi(b) : -cospi(a) * sinpi(b))
+    end
+    flow = FlowSimulation(
+        mesh, TwoPhase(InterfaceField(mesh, (x, y) -> -1.0); density = (1.0, 0.1), dynamic_viscosity = (1.0e-9, 1.0e-10));
+        velocity_model = TwoVelocityModel(FluxMimeticProjection(), ShearLayer()),
+        boundary = FreeSlip(), velocity = (vortex, vortex),
+    )
+    for _ in 1:80
+        step!(flow, time / 80; max_cycles = 500)
+    end
+    exact = FaceVelocity(mesh)
+    set_velocities!(exact, vortex; time)
+    error = norm(flow.velocity[1].interior - exact.interior) / sqrt(length(mesh.faces)) / small
+    @test error < 3.0e-3
 end
 
 @testset "shear layer: phases that move alike are transported by the sweeps" begin

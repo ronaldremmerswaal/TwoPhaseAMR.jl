@@ -908,7 +908,8 @@ end
 Two changes of the momentum of the faces that a moving layer makes without a flux.
 
 The metric is `M = Q' m Q + R`. The stabilisation `R` acts on the unseen part of the face data,
-and the face means of an inclined layer have such a part. It changes with the moving layer.
+and the face means of an inclined layer have such a part. It changes with the moving layer. The
+transport tests the momentum of a full cell with `WetTransport.widened`: `R` is what is left.
 
 Where the wet parts change, so does the reconstruction, from Q0 to Q1. Tested with a velocity
 v, the momentum of a cell changes by `(m1 P1 - m0 P0) . (Q0 + Q1) v / 2` plus
@@ -920,7 +921,7 @@ Both vanish for uniform velocities: the momentum of a phase does not change.
 """
 function layer_motion!(rhs, work::ShearLayerWorkspace, s, old, new, new_Q, columns)
     start, finish = work.ends
-    (; mid_t, change_t) = columns
+    (; mid_t, change_t, full) = columns
     row(A, r, x) = sum(k -> nonzeros(A)[k] * x[rowvals(A)[k]], nzrange(A, r); init = 0.0)
     for r in axes(change_t, 2)
         isempty(nzrange(change_t, r)) && continue
@@ -936,16 +937,21 @@ function layer_motion!(rhs, work::ShearLayerWorkspace, s, old, new, new_Q, colum
     # R_new finish / 2 + R_old (finish / 2 - start)
     finish ./= 2
     start .= finish .- start
-    _add_stabilisation!(rhs, work, new, new_Q, finish)
-    return _add_stabilisation!(rhs, work, old, s.Q, start)
+    _add_stabilisation!(rhs, work, new, new_Q, finish, s, full)
+    return _add_stabilisation!(rhs, work, old, s.Q, start, s, full)
 end
 
-"Add `R x` to `rhs`."
-function _add_stabilisation!(rhs, work, metric, Q, x)
+"Add `R x` to `rhs`, for the transport with its full cells."
+function _add_stabilisation!(rhs, work, metric, Q, x, s = nothing, full = nothing)
     mul!(rhs, metric.M, x, 1.0, 1.0)
     cellwise = mul!(resize!(work.cellwise, size(Q, 1)), Q, x)
     cellwise .*= metric.mass
-    return mul!(rhs, Q', cellwise, -1.0, 1.0)
+    mul!(rhs, Q', cellwise, -1.0, 1.0)
+    isnothing(full) && return rhs
+    for slot in eachindex(rhs), (r, w) in WetTransport.widened(s, full, slot)
+        rhs[slot] -= w * cellwise[r]
+    end
+    return rhs
 end
 
 """
