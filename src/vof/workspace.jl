@@ -16,6 +16,19 @@ mutable struct _SymmetricMomentumScratch{T}
     krylov::Union{Nothing, Krylov.GmresWorkspace{T, T, Vector{T}}}
 end
 
+# Linear reconstruction of the phases during one sweep, for `CTU2()`. Pairs belong to the liquid and
+# the gas; positions are measured from the centre of a cell (see `phase_reconstruction.jl`).
+struct LinearReconstruction{T}
+    cells::NTuple{2, Vector{NTuple{2, Int}}}    # of the control volumes normal to x and y; 0: a wall
+    level::Vector{Int}                          # of the cells; -1: with a solid
+    fraction::NTuple{2, Vector{T}}              # shares of the phases in the cells
+    centroid::NTuple{2, Vector{SVector{2, T}}}  # of the phases in the cells
+    piece::NTuple{2, Vector{SVector{2, T}}}     # centroids of what passes the faces
+    anchor::Vector{SVector{2, T}}               # of the control volumes
+    value::NTuple{2, Vector{T}}                 # value + slope * position
+    slope::NTuple{2, Vector{SVector{2, T}}}
+end
+
 """
     WYAdvectionWorkspace(interface; ctu_threshold=0.5)
 
@@ -70,6 +83,7 @@ mutable struct WYAdvectionWorkspace{T, M <: BlockTreeMesh, F}
     const ctu_threshold::T
     const diagnostics::PhaseFluxDiagnostics{T}
     symmetric_momentum::Union{Nothing, _SymmetricMomentumScratch{T}}
+    linear::Union{Nothing, LinearReconstruction{T}}
 end
 function WYAdvectionWorkspace(
         field::InterfaceField{T, M};
@@ -99,7 +113,7 @@ function WYAdvectionWorkspace(
         [block.key for block in mesh.blocks],
         zeros(Int32, nblocks(mesh) * mesh.block_size[2]), Int[], T[], T[],
         threshold,
-        PhaseFluxDiagnostics(T), nothing,
+        PhaseFluxDiagnostics(T), nothing, nothing,
     )
 end
 
@@ -160,6 +174,7 @@ function _reconfigure_wy_workspace!(
         resize!(flux, length(field.mesh.faces))
         fill!(flux, zero(T))
     end
+    workspace.linear = nothing
     if !isnothing(field.geometry)
         resize!(workspace.liquid_subface_lower, length(field.mesh.faces))
         fill!(workspace.liquid_subface_lower, false)

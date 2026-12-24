@@ -4,24 +4,33 @@ struct _DefaultAdvection end
 
 """
     AdvectionOptions(; scheme=LaxWendroff(),
-                     amr_interface_scheme=default_amr_interface_scheme(scheme))
+                     amr_interface_scheme=default_amr_interface_scheme(scheme),
+                     phase_interface_scheme=CTU())
 
 Staggered momentum-advection choices for a Navier--Stokes system.
 For two-phase staggered momentum, `scheme=SymmetryPreserving()` selects a
 full-step solve on all connections. `FluxMimeticProjection` uses its own
 centred Reynolds operator and accepts only `SymmetryPreserving()` (also
 its implicit default). Leave both schemes unset for `GeometricMimeticProjection`.
+`phase_interface_scheme` selects the interface transport of the other schemes:
+[`CTU()`](@ref) (first order, default) or [`CTU2()`](@ref) (linear
+reconstruction near the interface).
 """
 struct AdvectionOptions{
         S <: AbstractStaggeredAdvectionScheme,
         A <: AbstractStaggeredAdvectionScheme,
+        P,
     }
     scheme::S
     amr_interface_scheme::A
+    phase_interface_scheme::P
     specified::Bool
 
-    function AdvectionOptions(scheme, amr_interface_scheme)
-        specified = !(scheme isa _DefaultAdvection && amr_interface_scheme isa _DefaultAdvection)
+    function AdvectionOptions(scheme, amr_interface_scheme, phase_interface_scheme)
+        specified = !(
+            scheme isa _DefaultAdvection && amr_interface_scheme isa _DefaultAdvection &&
+                phase_interface_scheme isa CTU
+        )
         scheme isa _DefaultAdvection && (scheme = LaxWendroff())
         amr_interface_scheme isa _DefaultAdvection &&
             (amr_interface_scheme = default_amr_interface_scheme(scheme))
@@ -33,18 +42,31 @@ struct AdvectionOptions{
                 "amr_interface_scheme must be a staggered-advection scheme",
             ),
         )
+        phase_interface_scheme isa Union{CTU, CTU2} || throw(
+            ArgumentError(
+                "phase_interface_scheme must be CTU() or CTU2()",
+            ),
+        )
         _validate_amr_interface_scheme(scheme, amr_interface_scheme)
-        return new{typeof(scheme), typeof(amr_interface_scheme)}(
-            scheme, amr_interface_scheme, specified,
+        scheme isa SymmetryPreserving && phase_interface_scheme isa CTU2 && throw(
+            ArgumentError("SymmetryPreserving() has its own transport near the interface: leave phase_interface_scheme unset"),
+        )
+        return new{typeof(scheme), typeof(amr_interface_scheme), typeof(phase_interface_scheme)}(
+            scheme, amr_interface_scheme, phase_interface_scheme, specified,
         )
     end
+end
+
+function AdvectionOptions(scheme, amr_interface_scheme)
+    return AdvectionOptions(scheme, amr_interface_scheme, CTU())
 end
 
 function AdvectionOptions(;
         scheme = _DefaultAdvection(),
         amr_interface_scheme = _DefaultAdvection(),
+        phase_interface_scheme = CTU(),
     )
-    return AdvectionOptions(scheme, amr_interface_scheme)
+    return AdvectionOptions(scheme, amr_interface_scheme, phase_interface_scheme)
 end
 
 """

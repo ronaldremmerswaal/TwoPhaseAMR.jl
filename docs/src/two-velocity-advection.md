@@ -124,6 +124,20 @@ configured higher-order interpolant is used only when both adjacent dual
 volumes contain at least `ctu_threshold` of the phase. The default is
 ``C_{\min}=1/2``.
 
+The staggered transport also accepts `phase_interface_scheme` (also on
+`AdvectionOptions` and `advect!`). `CTU()`, the default, is the first-order
+partial-volume upwind scheme above. With `CTU2()` a partial phase volume carries
+the value at its centroid of a linear reconstruction in the control volume that it
+leaves. It acts next to control volumes that are not full of the phase, and where a
+three-point bulk scheme reads such an upstream value. If one velocity carries both
+phases, then linear data are transported exactly past a plane interface. New values
+are bounded however little of a phase is left. Where no neighbouring cell is full of
+the phase, as in films thinner than a cell, the slopes are zero, because fitted ones
+amplify noise.
+For smooth data each phase as a whole converges with second order, the control
+volumes at the interface with an order of 1.1 to 1.4 (`CTU()`: 0.6 to 0.7). The
+interface itself moves in the same way with both schemes.
+
 The requested `scheme` applies to regular staggered dual faces on periodic,
 bounded, and embedded meshes. `amr_interface_scheme` applies at non-regular
 coarse--fine connections and connections to physical boundary faces. Cut-cell

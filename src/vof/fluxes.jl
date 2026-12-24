@@ -260,7 +260,8 @@ function _advect_wy!(
         initial_geometry_prepared = false,
         indicator_prepared = false,
         amr_interface_scheme =
-            default_amr_interface_scheme(scheme)
+            default_amr_interface_scheme(scheme),
+        phase_interface_scheme = CTU()
     ) where {T}
     field === work.interface || throw(
         ArgumentError(
@@ -282,6 +283,7 @@ function _advect_wy!(
     scheme = _canonical_staggered_scheme(scheme)
     amr_interface_scheme = _canonical_staggered_scheme(amr_interface_scheme)
     _validate_amr_interface_scheme(scheme, amr_interface_scheme)
+    _validate_phase_interface_scheme(phase_interface_scheme)
     symmetric = scheme isa SymmetryPreserving
     # The implicit scheme is a momentum equation, not an interpolant.
     # Passive quantities retain their own ordinary split update.
@@ -359,6 +361,9 @@ function _advect_wy!(
             fill_halo!(q.gas)
         end
         _compute_directional_wy_fluxes!(field, velocity, dt, work, axis)
+        phase_interface_scheme isa CTU2 && _locate_phases!(
+            _linear_reconstruction!(work), field, velocity, dt, work, axis,
+        )
         _parallel_block_columns(mesh) do b, first_j, last_j
             indicator = @inbounds work.indicator.blocks[b]
             outgoing_values = @inbounds work.outgoing.blocks[b]
@@ -533,12 +538,12 @@ function _advect_wy!(
             _advect_phase_faces!(
                 staggered_scalars[k], work, axis, face_sources[k],
                 work.ctu_threshold, scalar_scheme,
-                scalar_interface,
+                scalar_interface, phase_interface_scheme,
             )
         end
         split_momentum && _advect_phase_momentum!(
             momentum_workspace, work, field, axis, momentum_sources,
-            density, scheme, amr_interface_scheme,
+            density, scheme, amr_interface_scheme, phase_interface_scheme,
         )
         _parallel_block_columns(mesh) do b, first_j, last_j
             fraction = @inbounds field.fraction.blocks[b]

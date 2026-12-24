@@ -142,14 +142,15 @@ _phase_momentum_sources(workspace::TwoVelocityMomentumAdvectionWorkspace) = (
 function _advect_phase_momentum!(
         workspace::TwoVelocityMomentumAdvectionWorkspace, work, field, axis,
         sources, density, scheme, amr_interface_scheme,
+        phase_interface_scheme = CTU(),
     )
     _advect_phase_faces!(
         workspace.x, work, axis, sources[1], work.ctu_threshold, scheme,
-        amr_interface_scheme,
+        amr_interface_scheme, phase_interface_scheme,
     )
     _advect_phase_faces!(
         workspace.y, work, axis, sources[2], work.ctu_threshold, scheme,
-        amr_interface_scheme,
+        amr_interface_scheme, phase_interface_scheme,
     )
     return workspace
 end

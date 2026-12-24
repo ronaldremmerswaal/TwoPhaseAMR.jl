@@ -433,19 +433,19 @@ function _phase_face_sources(q)
 end
 function _advect_phase_faces!(
         q, work, axis, sources, ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme = CTU(),
     )
     # Resolve the two-way schedule union once per sweep. The numerical loops
     # below then specialize on the actual concrete workspace and face type.
     return _advect_phase_faces_workspace!(
         q.workspace, q, work, axis, sources, ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme,
     )
 end
 
 function _advect_phase_faces_workspace!(
         workspace::W, q, work, axis, sources, ctu_threshold,
-        scheme, amr_interface_scheme,
+        scheme, amr_interface_scheme, phase_interface_scheme,
     ) where {W <: StaggeredAdvectionWorkspace}
     mesh = work.mesh
     _phase_face_average!(
@@ -476,6 +476,7 @@ function _advect_phase_faces_workspace!(
         q.scratch.predicted_liquid, workspace.rates,
     )
 
+    reconstruction = phase_interface_scheme isa CTU2 ? _linear_reconstruction!(work) : nothing
     for (field, flux, source, liquid) in (
             (q.liquid, work.liquid_flux, sources[1], true),
             (q.gas, work.gas_flux, sources[2], false),
@@ -488,6 +489,12 @@ function _advect_phase_faces_workspace!(
         _phase_drain_limit!(
             excess, flush, limiter.suspect, workspace, schedule, flux,
             values, liquid_fraction, liquid, axis,
+        )
+        phase = liquid ? 1 : 2
+        isnothing(reconstruction) || _reconstruct!(
+            reconstruction, workspace, values, liquid_fraction, predicted_liquid,
+            _only(T, phase), (limiter, limiter), (flux, flux), axis,
+            (scheme, amr_interface_scheme), q.interface.fraction_floor,
         )
         @_parallel for output in 1:length(values)
             value = zero(eltype(values))
@@ -507,6 +514,7 @@ function _advect_phase_faces_workspace!(
                 np = liquid ? predicted_liquid[p] :
                     one(T) - predicted_liquid[p]
                 _, minus_difference, plus_difference = _phase_transport(
+                    reconstruction, phase, liquid_fraction, predicted_liquid,
                     face, schedule, flux, mesh, values,
                     cm, cp, nm, np, ctu_threshold,
                     scheme, amr_interface_scheme, excess, flush,

@@ -122,7 +122,8 @@ function _transport_substep!(
         scalars = model.scalars, momentum = workspace.convected, density = model.density,
         momentum_workspace = phase.momentum,
         sweep_order = phase.forward ? (1, 2) : (2, 1), scheme = solver.options.advection.scheme,
-        amr_interface_scheme = solver.options.advection.amr_interface_scheme
+        amr_interface_scheme = solver.options.advection.amr_interface_scheme,
+        phase_interface_scheme = solver.options.advection.phase_interface_scheme
     )
     phase.forward = !phase.forward
     return workspace.convected

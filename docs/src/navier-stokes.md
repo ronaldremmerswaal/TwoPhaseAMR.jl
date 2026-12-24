@@ -29,12 +29,14 @@ For two-phase flow, directionally split Weymouth--Yue interface advection first
 computes the liquid and gas volumes crossing every centred face. Staggered
 momentum transport interpolates those volume fluxes to staggered control
 volumes. By default, the solver transports velocity explicitly in each
-sweep, with CTU upwinding near the interface. Compatible phase scalars
+sweep, with CTU upwinding near the interface, or the linear reconstruction
+selected by `phase_interface_scheme = CTU2()`. Compatible phase scalars
 follow the same construction. Intrinsic recovery in this split update
 divides only above the interface's fraction floor.
 
 Alternatively, [`SymmetryPreserving`](@ref) uses one linearly implicit
-momentum solve after both sweeps (see below). The
+momentum solve after both sweeps, with its own transport near the interface
+(see below). The
 [aperture models](two-velocity-verification.md#Experimental-aperture-methods)
 use their own centred Reynolds operators. Flux MM requires
 `SymmetryPreserving()` and selects it by default. Leave `scheme` and
