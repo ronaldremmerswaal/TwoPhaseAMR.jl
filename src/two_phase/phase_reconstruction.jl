@@ -188,8 +188,9 @@ end
     mass = momentum = zero(T)
     for p in 1:2
         density[p] > 0 || continue
-        # Most control volumes have no face with a linear flux.
-        slope = drained || !_gives_linear_flux(workspace, fluxes[p], old, new, p, f, axis, schemes) ?
+        # Most control volumes contain nothing of the phase or have no face with a linear flux.
+        slope = drained || !(_phase_fraction(old, f, p == 1) > floor) ||
+            !_gives_linear_flux(workspace, fluxes[p], old, new, p, f, axis, schemes) ?
             zero(anchor) :
             _bound_slope(
                 r, workspace, cells, old, new, fluxes[p], axis, p, f,
@@ -213,11 +214,13 @@ end
 
 @inline function _gives_linear_flux(workspace, flux, old, new, p, f, axis, schemes)
     (; schedule, dual_offsets, dual_faces) = workspace
-    return any(dual_offsets[f]:(dual_offsets[f + 1] - 1)) do k
+    for k in dual_offsets[f]:(dual_offsets[f + 1] - 1)
         face = schedule.faces[dual_faces[k]]
         face.axis == axis &&
-            _takes_linear_flux(face, schedule, flux, workspace.tendency.mesh, old, new, p, schemes...)
+            _takes_linear_flux(face, schedule, flux, workspace.tendency.mesh, old, new, p, schemes...) &&
+            return true
     end
+    return false
 end
 
 """Whether a control volume is not full of phase `p`, before the sweep or after it."""
@@ -248,7 +251,7 @@ solids and other levels of refinement.
     (; schedule, dual_offsets, dual_faces) = workspace
     none = zero(SVector{2, T})
     minus, plus = cells[f]
-    _phase_fraction(old, f, p == 1) > floor && isfinite(data[f]) && plus > 0 || return none
+    isfinite(data[f]) && plus > 0 || return none
     level = r.level[minus]
     level >= 0 && level == r.level[plus] || return none
 
