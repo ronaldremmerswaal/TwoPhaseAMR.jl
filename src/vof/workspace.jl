@@ -37,8 +37,10 @@ Reusable WY sweep arrays; reconstruct after regridding by creating a new workspa
 faces from the most recent complete step, in the same order as `mesh.faces`.
 Intrinsic phase values are recovered with the interface's
 `fraction_floor`; the same threshold removes small VOF fragments.
-The modified staggered flux interpolant switches to CTU when the phase fraction
-in a control volume that it reads is below `ctu_threshold`. The workspace uses its
+The modified staggered flux interpolant switches to CTU when either adjacent
+predicted phase fraction is below `ctu_threshold`. Where only the third control volume
+holds less, `Fromm()` becomes `LaxWendroff()`; where it holds nothing, a limited scheme
+becomes `Upwind()`. The workspace uses its
 interface's fixed geometry and, for a geometry field, freezes the liquid/gas
 subface ordering there.
 Cell-scalar source and increment buffers grow on demand and are reused across

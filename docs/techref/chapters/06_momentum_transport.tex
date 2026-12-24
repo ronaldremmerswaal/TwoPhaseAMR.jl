@@ -846,8 +846,7 @@ The update divides by this content. Relative to the whole control volume the
 Courant number is too small by the fraction $r<1$ of a film along the
 grid, the diffusion of Lax--Wendroff is $\half r\mathcfl^2$ instead of
 $\half\mathcfl^2$, and every long wave along the film grows. Where the
-predicted fraction of a control volume whose value the state reads is small,
-the flux is upwinded term by term:
+predicted fraction on either side is small, the flux is upwinded term by term:
 \begin{equation}\label{eq:momentum:ctu}
   \dt\dualrate{g}^{\phase}(\fluxinterpstag\avarstag)^{\phase}_g=\begin{cases}
     \displaystyle\sum_{f}\dweight{g}{f}\,\dt\meas{f}\volumeflux^{\phase}_f\;
@@ -856,9 +855,12 @@ the flux is upwinded term by term:
     \dt\dualrate{g}^{\phase}\,(\fluxinterpstag\avarstag)_g, & \text{otherwise}.
   \end{cases}
 \end{equation}
-For a three-point scheme the second upwind unknown $\stencildof{uu}{g}$ counts
-as well, with the smaller one of its fractions before and after the sweep: a
-control volume without the phase has no value of it. Here
+The second upwind unknown $\stencildof{uu}{g}$ of a three-point scheme may lie in
+a control volume that holds little or nothing of the phase, before or after the
+sweep. Fromm's scheme takes its value as it is, and is replaced by Lax--Wendroff
+where that control volume holds less than $\minfracval$. A limited state lies
+between the two values beside the face whatever the third one is; it is replaced
+by upwind only where there is no phase, and hence no value. Here
 $\stencildof{u}{g,f}=\dminus{g}$ if the partial volume
 $\dweight{g}{f}\dt\meas{f}\volumeflux^{\phase}_f$ is non-negative and
 $\dplus{g}$ otherwise, and $\minfracval$ is \code{ctu_threshold} (default

@@ -394,8 +394,8 @@ end
 
 """
 Volume of phase `p` through a dual face, and what it adds to the values on both sides: the CTU flux
-next to the interface, the bulk flux of `scheme` where every control volume whose value it reads
-holds at least `ctu_threshold` of the phase (`old`, `new`: liquid fractions before and after the sweep).
+next to the interface, the bulk flux of `scheme` where both control volumes hold at least
+`ctu_threshold` of the phase (`old`, `new`: liquid fractions before and after the sweep).
 """
 @inline function _phase_transport(
         ::Nothing, p, old, new, face, schedule, flux, mesh, values,
@@ -409,7 +409,6 @@ holds at least `ctu_threshold` of the phase (`old`, `new`: liquid fractions befo
     selected = _phase_connection_scheme(face, scheme, amr_interface_scheme)
     upstream = _phase_upstream(face, forward, selected)
     if min(share_minus, share_plus) < ctu_threshold ||
-            _lacks_phase(old, new, p, upstream, ctu_threshold) ||
             @inbounds(excess[minus] > 0 || excess[plus] > 0)
         # For a split method, term-wise upwinding of the partial interpolated
         # volume fluxes is the corner-transport-upwind flux of
@@ -428,9 +427,21 @@ holds at least `ctu_threshold` of the phase (`old`, `new`: liquid fractions befo
     # control volume it is too small in a film, and Lax-Wendroff then amplifies waves along it.
     content = (forward ? share_minus : share_plus) *
         min(_phase_dual_volume(schedule, minus), _phase_dual_volume(schedule, plus))
-    state = _phase_bulk_state(face, values, volume, content, selected)
+    state = _lacks_phase(old, new, p, upstream, _third_content(selected, ctu_threshold)) ?
+        _phase_bulk_state(face, values, volume, content, _two_point(selected)) :
+        _phase_bulk_state(face, values, volume, content, selected)
     return volume, volume * (values[minus] - state), volume * (values[plus] - state)
 end
+
+# What the third control volume must hold of the phase for its value to be read, and the scheme
+# without it. Fromm's scheme takes the value as it is: where the control volume holds little,
+# Lax-Wendroff is more accurate. A limited state stays between the two values beside the face
+# whatever the third is. Only where there is none it is replaced, by a state that is still bounded.
+@inline _third_content(scheme, threshold) = floatmin(threshold)
+@inline _third_content(::Fromm, threshold) = threshold
+@inline _two_point(scheme) = scheme
+@inline _two_point(::Fromm) = LaxWendroff()
+@inline _two_point(::AbstractThreePointFluxScheme) = Upwind()
 
 # The value of a control volume without the phase means nothing.
 @inline _lacks_phase(old, new, p, f, threshold) = f > 0 &&
