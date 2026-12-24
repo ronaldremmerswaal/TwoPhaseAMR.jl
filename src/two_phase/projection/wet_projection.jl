@@ -366,22 +366,23 @@ end
 """Build operators on active wet slots. The state and carrier have 2n slots,
 liquid then gas. Only `s.wet` is read. `lift` duplicates the grid-line normal;
 M, D and carrier operate on the independent unknowns (columns of lift).
-`tied` gives every wet part below half an aperture an inertia of the order of
-a full cell relative to its phase. Otherwise parts move freely in `metric.M`,
-the inertia of the transport; `inertia` (`M` on the independent unknowns) adds
-the stiffness of the `slivers`, so that forces and pressure move a sliver with
-its partner; `confidence` is that in the layers at every slot.
+`metric.M` is the inertia of the transport: a wet part below half an aperture has
+one of the order of a full cell relative to its phase, but moves freely in a
+layer. `inertia` (`M` on the independent unknowns) adds the stiffness of the
+`slivers` of layers, so that forces and pressure move them with their partners.
+`confidence` is that in the layers at every slot, empty where no layer is known,
+`nothing` in a formulation without layers.
 """
 function assemble(
         field; density = (1.0, 0.001), margin = TP._MIMETIC_POINT_MARGIN,
         topology = nothing, factor_in_solver = false, scratch = nothing,
-        previous = nothing, work = WG.AssemblyScratch(), tied = true, confidence = Float64[]
+        previous = nothing, work = WG.AssemblyScratch(), confidence = nothing
     )
     if !isnothing(previous) && !TP._mimetic_topology_current(previous.s.topology, field.mesh)
         previous = nothing
     end
     s = WG.assemble(
-        field; density, margin, topology, scratch, work, tied,
+        field; density, margin, topology, scratch, work, confidence,
         previous = isnothing(previous) ? nothing : previous.s
     )
     shared = shared_normals(s)
@@ -394,7 +395,7 @@ function assemble(
     )
     metric.accepted || error("wet metric failed: $(metric.reason)")
     n = length(s.mesh.faces)
-    slivers = tied ? Tuple{Int, Int, Float64}[] : WG.slivers(s, confidence)
+    slivers = WG.slivers(s, confidence)
     inertia = isempty(slivers) ? metric.M : metric.M + WG.sliver_stiffness(slivers, 2n)
     old_carrier = isnothing(previous) ? nothing : previous.carrier
     if isempty(shared)

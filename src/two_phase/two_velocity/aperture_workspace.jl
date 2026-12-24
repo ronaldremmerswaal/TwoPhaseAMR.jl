@@ -18,7 +18,6 @@ mutable struct ApertureWorkspace{T, M}
     start::Vector{T}
     layer::ShearLayerWorkspace
     sliding::Union{Nothing, SlidingPhases{T, M}}    # with ShearLayer
-    tied::Bool                  # stock sliver inertia (false with ShearLayer)
 end
 
 """Diagnostics of a flux or geometric mimetic projection. `virtual_cells`
@@ -68,7 +67,7 @@ function _two_velocity_projection_workspace(s::ApertureSolver{T}) where {T}
         ntuple(_ -> FaceVelocity(m, T), 2),
         circulation, isnothing(circulation) ? nothing : _WetSolvers(s), nothing, nothing,
         isnothing(circulation) ? nothing : WetGeometry.AssemblyScratch(), typemax(UInt), T[], T[],
-        ShearLayerWorkspace(), nothing, true
+        ShearLayerWorkspace(), nothing
     )
 end
 
@@ -76,7 +75,6 @@ function _two_velocity_projection_workspace(s::ApertureSolver, model)
     w = _two_velocity_projection_workspace(s)
     if model.interphase_drag isa ShearLayer
         w.sliding = SlidingPhases(w.carrier, s.interface.mesh)
-        w.tied = false
     end
     return w
 end
@@ -116,8 +114,8 @@ function _aperture_operator!(s::ApertureSolver, w::ApertureWorkspace)
             # and work replay still read both ends of this time slab.
             op = WetProjection.assemble(
                 field; density = s.density, topology = pressure.topology,
-                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly, tied = w.tied,
-                confidence = w.layer.confidence
+                factor_in_solver = true, scratch, previous = w.spare, work = w.assembly,
+                confidence = isnothing(w.sliding) ? nothing : w.layer.confidence
             )
             # It belongs to the step that has set it, and to its mesh.
             empty!(w.layer.confidence)
