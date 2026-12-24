@@ -113,6 +113,11 @@ correction fades out. It needs two viscous phases, supports refinement, and cost
 about twice as much per step as Flux MM without it. Embedded solids are accepted,
 but the layers are not derived for an interface that ends at a solid.
 
+The derivation of Flux MM and of the layers, with proofs and comparisons with the
+other models, is a [document of its own](https://ronaldremmerswaal.github.io/2026_mimetic/);
+the technical reference connects it with the source, section
+[Flux mimetic formulation and shear layers](assets/techref/TwoPhaseAMR-techref.pdf#nameddest=sec:projection:flux).
+
 ### Experimental aperture methods
 
 `TwoVelocityModel(pressure_projection=FluxMimeticProjection())` uses
