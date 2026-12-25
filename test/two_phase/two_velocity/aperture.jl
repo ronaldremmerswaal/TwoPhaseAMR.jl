@@ -191,6 +191,65 @@ function static_drop(swap)
     return @test sign * (pressure(1) - pressure(0)) ≈ 1 / radius rtol = 1.0e-9
 end
 
+# Every motion is an error of the surface tension. Near the diagonals some cells have no
+# heights, and the fit that gives them a curvature is off by several percent.
+function bubble_at_rest()
+    n, radius = 32, 0.2
+    mesh = BlockTreeMesh(; base_mesh = (n, n), block_size = (8, 8), periodic = (true, true))
+    cx, cy = 0.5 + 0.15 / n, 0.5 + 0.05 / n
+    field = InterfaceField(mesh, (x, y) -> radius - hypot(x - cx, y - cy); lipschitz = 1)
+    no_heights(r) = 0 < TP._get(field.fraction, r) < 1 && iszero(TP._get(field.curvature_quality, r))
+    @test any(no_heights, TP._cell_references(mesh))
+    liquid = sqrt(radius / 1000)
+    physics = TwoPhase(
+        field; density = (1.0, 0.001), dynamic_viscosity = (liquid, liquid * sqrt(0.001)),
+        surface_tension = 1.0
+    )
+    flow = FlowSimulation(mesh, physics; velocity_model = TwoVelocityModel(FluxMimeticProjection()))
+    # One period of the oscillation with four waves around the bubble. With the curvature of
+    # the fit the velocity of the gas comes close to the capillary speed 1 / sqrt(radius).
+    simulate!(flow, 0.0726)
+    @test sample(flow, MaximumVelocity()) < 0.02
+    return @test sample(flow, KineticEnergy()) < 1.0e-6
+end
+
+# The capillary force is the transpose of the volume fluxes. An interface at rest then only
+# oscillates if the derivative of the curvatures with respect to the volumes is symmetric.
+# For heights it is; a mean over neighbours in all small cells is not, and lets noise on an
+# inclined flat interface grow.
+function symmetric_curvature()
+    n, step = 16, 1.0e-6
+    mesh = BlockTreeMesh(; base_mesh = (2n, n), block_size = (8, 8), extent = (2.0, 1.0), periodic = (true, true))
+    stripe(x, y) = (s = y - x / 2 - 0.1 / n; (abs(s - round(s)) - 0.25) / sqrt(1.25))
+    field = InterfaceField(mesh, stripe; lipschitz = 1)
+    s, refs = (; topology = TP._mimetic_topology(mesh)), TP._cell_references(mesh)
+    cut = findall(r -> 0.001 < TP._get(field.fraction, r) < 0.999, refs)
+    curvatures() = (TP.reconstruct!(field); [TP._supported_curvature(s, field, refs, c) for c in cut])
+    derivative = stack(cut) do c
+        block, i, j = refs[c].block, refs[c].i, refs[c].j
+        values = interior(field.fraction, block)
+        start = values[i, j]
+        high, low = map((step, -step)) do change
+            values[i, j] = start + change
+            curvatures()
+        end
+        values[i, j] = start
+        (high .- low) ./ 2step
+    end
+    @test minimum(c -> min(TP._get(field.fraction, refs[c]), 1 - TP._get(field.fraction, refs[c])), cut) < 0.1
+    return @test norm(derivative - derivative') < 1.0e-6 * norm(derivative)
+end
+
+# The first row along a wall with a contact angle has a curvature of its own.
+function contact_row()
+    mesh = BlockTreeMesh(; base_mesh = (32, 16), block_size = (8, 8), extent = (2.0, 1.0), periodic = (true, false))
+    field = InterfaceField(mesh, (x, y) -> hypot(x - 1.01, y + 0.15) - 0.3; lipschitz = 1)
+    s, refs = (; topology = TP._mimetic_topology(mesh)), TP._cell_references(mesh)
+    row = findall(r -> 0 < TP._get(field.fraction, r) < 1 && r.j == 1 && mesh.blocks[r.block].origin[2] == 0, refs)
+    @test any(c -> iszero(TP._get(field.curvature_quality, refs[c])), row)
+    return @test all(c -> TP._supported_curvature(s, field, refs, c) == TP._get(field.curvature, refs[c]), row)
+end
+
 function replay_drop()
     mesh = BlockTreeMesh(; base_mesh = (8, 8), block_size = (8, 8), periodic = (true, true))
     field = InterfaceField(mesh, (x, y) -> hypot(x - 0.505, y - 0.493) - 0.316; lipschitz = 1)
@@ -916,6 +975,9 @@ end
     @testset "Flux MM with integrated-arc curvature (swapped = $swap)" for swap in (false, true)
         static_drop(swap)
     end
+    @testset "Flux MM bubble at rest, cells without heights" bubble_at_rest()
+    @testset "Curvature as a symmetric function of the volumes" symmetric_curvature()
+    @testset "Curvature of the first row along a wall" contact_row()
     replay_drop()
     @testset "Replay of a step with layers" replay_layers()
     @testset "Midpoint stress at disparate mass scales" begin

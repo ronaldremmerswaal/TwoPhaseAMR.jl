@@ -2453,6 +2453,15 @@ linearly implicit in the velocity (\apitype{SymmetryPreserving}; its keyword
 one phase). A circulation along the interface is taken out of the sweeps and
 added to their volumes afterwards.
 
+\emph{Surface tension.} Every cut face feels the difference between the curvatures
+of its two cells, so that each of them counts at full weight. A cut cell without
+valid height functions therefore takes the mean curvature of its neighbours that
+have them, with the weights of~\cref{eq:forces:curvature}
+(\srcsym{src/two_phase/two_velocity/aperture_sources.jl}{_supported_curvature}).
+Averaging in all small cells makes an inclined flat interface at rest unstable:
+the capillary force is the transpose of the volume fluxes, and the derivative of
+the curvature with respect to the volumes then is no longer symmetric.
+
 \emph{Shear layers.} In every step each interface segment gets a flat layer of
 two error functions with one velocity and one traction at the interface, fitted
 to the phase velocities nearby. It supplies the velocity of the interface and
@@ -2479,7 +2488,7 @@ stresses of the layers & \verb|two_velocity/shear_layer_stress.jl| \\ \hline
 \end{center}
 
 \emph{Limits.} Two dimensions, square cells, first order in time, stationary
-impermeable walls. Drops at rest with fewer than about four cells per radius
+impermeable walls. Drops at rest with fewer than about five cells per radius
 are unstable. A layer has one traction, so that wakes and strong pressure
 gradients along the interface are not represented, and it is not derived for an
 interface that ends at a solid. \apitype{GeometricMimeticProjection} is an
